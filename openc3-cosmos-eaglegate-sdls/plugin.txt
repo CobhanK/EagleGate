@@ -21,6 +21,10 @@ VARIABLE fw_max_length 1024
 # Targets whose packets arrive inside the frames, space separated (e.g. the
 # mission's or NOS3's targets). UNKNOWN maps nothing.
 VARIABLE packet_targets UNKNOWN
+# Rules signing: on (default) or off. Same meaning as in the core plugin (decision C16):
+# needs the COSMOS secret EAGLEGATE_RULES_KEY before the interface starts, and the rules
+# (including the link section) must be applied once from the EagleGate Firewall page.
+VARIABLE rules_signing on
 
 TARGET EAGLEGATE_SDLS <%= sdls_target_name %>
 
@@ -36,8 +40,11 @@ INTERFACE <%= sdls_target_name %>_INT openc3/interfaces/udp_interface.py <%= fra
   # Frames in, packets out: the SDLS frame protocol must come FIRST
   PROTOCOL READ eaglegate_sdls_frame_protocol.py <%= mode %> <%= sdls_target_name %>
   PROTOCOL READ eaglegate_firewall_protocol.py <%= fw_max_length %> <%= sdls_target_name %>/rules/firewall_rules.json
-  # Sign the applied rules (and with them the link section); see the core plugin's plugin.txt
-  # SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY
+  # Rules signing (see the rules_signing variable above)
+  ENV EAGLEGATE_RULES_SIGNING <%= rules_signing %>
+<% if rules_signing.strip.downcase != 'off' %>
+  SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY
+<% end %>
   # CryptoLib sidecar (link.crypto.backend "sidecar"): the channel key shared with the
   # eaglegate-sdls-sidecar container (hex, 32+ bytes; ./eagle.sh sidecar-key). Create the
   # COSMOS secret EAGLEGATE_SIDECAR_KEY first (Admin Console > Secrets), then uncomment:

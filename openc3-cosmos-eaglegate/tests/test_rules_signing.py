@@ -2,11 +2,16 @@
 import json
 
 import pytest
-
 from conftest import hk_status, rules_json, shipped_rules_text
-from eaglegate_rules_signing import KEY_ENV, RulesSigner
-from test_firewall_protocol import PLUGIN_ARGS, ScriptedInterface, apids, build, read_all
 from eaglegate_firewall_protocol import EaglegateFirewallProtocol
+from eaglegate_rules_signing import KEY_ENV, MODE_ENV, RulesSigner
+from test_firewall_protocol import (
+    PLUGIN_ARGS,
+    ScriptedInterface,
+    apids,
+    build,
+    read_all,
+)
 
 KEY = "11" * 32
 OTHER_KEY = "22" * 32
@@ -16,6 +21,7 @@ V3 = rules_json([{"id": "allow-all-v3", "action": "ALLOW", "match": {}}], versio
 
 @pytest.fixture
 def signing(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "on")
     monkeypatch.setenv(KEY_ENV, KEY)
 
 
@@ -41,13 +47,59 @@ def firewall(iface):
     return iface.details()["read_protocols"][0]["firewall"]
 
 
-def test_signing_off_by_default():
+def test_signing_is_off_only_when_the_deployment_says_so():
+    """conftest sets EAGLEGATE_RULES_SIGNING=off; that is the plugin variable rules_signing."""
     iface, proto, store = build()
     store.pending = V2
     iface.protocol_cmd("RELOAD_RULES", read_write="READ")
     assert store.active_signature is None
-    assert firewall(iface)["rules_signing"] == {"enabled": False, "key_env": KEY_ENV, "error": None,
+    assert firewall(iface)["rules_signing"] == {"enabled": False, "mode": "off", "key_env": KEY_ENV,
+                                                "key_configured": False, "error": None,
                                                 "running_signed": False}
+
+
+def test_signing_is_on_by_default(monkeypatch):
+    monkeypatch.delenv(MODE_ENV)
+    signer = RulesSigner()
+    assert signer.enabled and signer.mode == "on" and not signer.usable
+    assert "no key is configured" in signer.error and KEY_ENV in signer.error
+
+
+def test_on_without_a_key_denies_everything_and_says_why(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "on")
+    iface, proto, store = build([hk_status()])
+    assert proto.ruleset.version == -1 and read_all(iface) == []
+    assert "no key is configured" in proto.rules_error
+    store.pending = V2
+    iface.protocol_cmd("RELOAD_RULES", read_write="READ")  # cannot bootstrap without a key
+    assert proto.ruleset.version == -1 and store.active_signature is None
+
+
+def test_a_bad_mode_fails_closed(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "maybe")
+    signer = RulesSigner()
+    assert signer.enabled and not signer.usable and "must be on or off" in signer.error
+    assert signer.summary()["mode"] == "invalid"
+
+
+def test_off_ignores_a_key_and_the_summary_never_shows_it(monkeypatch):
+    monkeypatch.setenv(KEY_ENV, KEY)
+    off = RulesSigner()
+    assert not off.enabled and not off.key_configured
+    monkeypatch.setenv(MODE_ENV, "ON ")
+    on = RulesSigner()
+    assert on.usable and on.summary() == {"enabled": True, "mode": "on", "key_env": KEY_ENV,
+                                          "key_configured": True, "error": None}
+    assert KEY not in json.dumps(on.summary())
+
+
+def test_the_rules_file_cannot_turn_signing_off(signing):
+    iface, proto, store = build()
+    assert proto.signer.enabled and "signing" not in json.dumps(proto.ruleset.settings)
+    store.pending = V2.replace('"rules"', '"settings": {"rules_signing": "off"}, "rules"', 1)
+    iface.protocol_cmd("RELOAD_RULES", read_write="READ")
+    assert proto.ruleset.version == -1 or proto.ruleset.version == 1  # refused: unknown setting
+    assert "rules_signing" in (proto.rules_error or "")
 
 
 def test_signed_active_survives_restart(signing):
@@ -149,6 +201,7 @@ def test_restoring_an_older_version_through_apply_is_allowed(signing):
 
 @pytest.mark.parametrize("bad_key, reason", [("not hex", "as hex"), ("11" * 16, "at least 32 bytes")])
 def test_misconfigured_key_loads_nothing_and_refuses_apply(monkeypatch, bad_key, reason):
+    monkeypatch.setenv(MODE_ENV, "on")
     monkeypatch.setenv(KEY_ENV, bad_key)
     iface, proto, store = build()
     assert proto.ruleset.version == -1 and reason in proto.rules_error
@@ -165,3 +218,23 @@ def test_key_never_appears_in_details_or_logs(signing, log):
     iface.protocol_cmd("RELOAD_RULES", read_write="READ")
     text = json.dumps(firewall(iface), default=str) + json.dumps(log)
     assert KEY not in text and KEY.upper() not in text
+
+
+def _plugin_txt(path):
+    with open(path) as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("path", ["PLUGIN_TXT", "SDLS_PLUGIN_TXT"])
+def test_plugin_txt_signs_by_default_and_wires_the_secret(path):
+    """Decision C16: variable rules_signing defaults to on, becomes the interface's ENV, and only
+    then is the key secret exposed; off must not require the secret to exist."""
+    import conftest
+    text = _plugin_txt(conftest.PLUGIN_TXT if path == "PLUGIN_TXT"
+                       else conftest.PLUGIN_TXT.replace("openc3-cosmos-eaglegate", "openc3-cosmos-eaglegate-sdls"))
+    assert "VARIABLE rules_signing on\n" in text
+    assert f"ENV {MODE_ENV} <%= rules_signing %>" in text
+    lines = text.splitlines()
+    secret = next(i for i, l in enumerate(lines) if l.strip() == f"SECRET ENV {KEY_ENV} {KEY_ENV}")
+    assert lines[secret - 1].startswith("<% if rules_signing") and "!= 'off'" in lines[secret - 1]
+    assert lines[secret + 1].strip() == "<% end %>"

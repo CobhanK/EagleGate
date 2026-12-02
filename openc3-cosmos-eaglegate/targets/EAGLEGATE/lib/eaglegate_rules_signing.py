@@ -7,14 +7,18 @@ signing on, the firewall stores an HMAC-SHA256 of each file it activates (as
 object metadata, so file and signature change together) and refuses an active
 file whose HMAC does not match.
 
-Turn it on by creating a COSMOS secret (Admin > Secrets) holding at least 32
-random bytes as hex, and exposing it to the interface in plugin.txt:
+Signing is ON BY DEFAULT (decision C16). It is a deployment setting, not a
+day-to-day one: the plugin variable `rules_signing` (on | off, default on,
+Admin Console > Plugins) becomes EAGLEGATE_RULES_SIGNING for the interface.
+The EagleGate page shows it read-only and cannot change it, and the rules file
+cannot change it either.
 
-  SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY
-
-Then apply the rules once from the EagleGate Firewall page, which writes the
-first signed file. Until then the firewall denies everything after a restart:
-with signing on it never falls back to unsigned rules.
+With signing on, create a COSMOS secret EAGLEGATE_RULES_KEY (Admin > Secrets)
+holding at least 32 random bytes as hex (`openssl rand -hex 32`); plugin.txt
+exposes it to the interface. Restart the interface, then apply the rules once
+from the EagleGate Firewall page, which writes the first signed file. Until
+then the firewall denies everything: with signing on it never falls back to
+unsigned rules, and a missing or unusable key is reported (summary()["error"]).
 
 What the signature does not stop: putting back an OLDER signed copy (with its
 metadata). The firewall refuses a lower version on reconnect while it is
@@ -25,21 +29,34 @@ import hmac
 import os
 
 KEY_ENV = "EAGLEGATE_RULES_KEY"
+MODE_ENV = "EAGLEGATE_RULES_SIGNING"  # "on" (default) or "off"; set by the plugin variable rules_signing
 MIN_KEY_BYTES = 32
 SIGNATURE_METADATA = "eaglegate-hmac"  # S3 user metadata key (x-amz-meta-eaglegate-hmac)
 DOMAIN = b"eaglegate-rules-active-v1"  # so this key's MACs can never be reused for anything else
 
 
 class RulesSigner:
-    def __init__(self, key_env=KEY_ENV):
+    def __init__(self, key_env=KEY_ENV, mode=None):
         self.key_env = key_env
-        self.enabled = False   # a key was configured (even a broken one: then nothing loads)
-        self.error = None      # why the configured key is unusable
+        self.mode = (os.environ.get(MODE_ENV) if mode is None else mode)
+        self.mode = "on" if self.mode in (None, "") else str(self.mode).strip().lower()
+        self.enabled = False   # signing is required (even with a broken or missing key: then nothing loads)
+        self.error = None      # why the key is unusable
+        self.key_configured = False
         self._key = None
+        if self.mode == "off":
+            return             # an explicit, deployment-level choice; a key that is set is ignored
+        self.enabled = True    # anything but "off" fails closed
+        if self.mode != "on":
+            self.error = f"{MODE_ENV} must be on or off, not {self.mode[:20]!r}"
+            return
         key_hex = os.environ.get(key_env)
         if not key_hex:
+            self.error = (f"signing is on but no key is configured: create the COSMOS secret {key_env} "
+                          f"(openssl rand -hex 32) and restart the interface, or set the plugin "
+                          "variable rules_signing to off")
             return
-        self.enabled = True
+        self.key_configured = True
         try:
             key = bytes.fromhex(key_hex.strip())
         except ValueError:
@@ -67,4 +84,5 @@ class RulesSigner:
 
     def summary(self):
         """For interface_details(); never includes the key."""
-        return {"enabled": self.enabled, "key_env": self.key_env, "error": self.error}
+        return {"enabled": self.enabled, "mode": self.mode if self.mode in ("on", "off") else "invalid",
+                "key_env": self.key_env, "key_configured": self.key_configured, "error": self.error}

@@ -60,6 +60,14 @@ class FakeValkey:
 
 
 @pytest.fixture(autouse=True)
+def signing_off(monkeypatch):
+    """Rules signing is ON by default (decision C16); most tests run without a key.
+    test_rules_signing.py turns it on."""
+    monkeypatch.setenv("EAGLEGATE_RULES_SIGNING", "off")
+    monkeypatch.delenv("EAGLEGATE_RULES_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_ticker(monkeypatch):
     """No background thread in tests: they call tick_spike() with their own clock."""
     monkeypatch.setattr(eaglegate_firewall_protocol.EaglegateFirewallProtocol, "TICKER_ENABLED", False)

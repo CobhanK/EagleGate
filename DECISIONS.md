@@ -206,6 +206,24 @@ Each entry covers:
   - Admins only, decided by the COSMOS server (C5).
 - **Why:** after C12–C14 the audit stream holds rule changes, releases, reviews, exports, spikes and key reloads. The page showed only the last 20 admin actions, kept in memory and lost on restart.
 
+### C16. Rules signing is on by default, and is a deployment setting (2026-12-01)
+- **Decision:**
+  - Signing is on unless the plugin variable `rules_signing` is `off` (default `on`, in both plugins). `plugin.txt` passes it as `ENV EAGLEGATE_RULES_SIGNING`, and exposes the secret `EAGLEGATE_RULES_KEY` only when it isn't `off`.
+  - With signing on and no usable key, the firewall **fails closed**: it loads and applies nothing, and says why (`rules_signing.error`, the page, `rules_error`). A value other than `on` or `off` also fails closed.
+  - The EagleGate page **shows** signing in a read-only **Security settings** card on the Rules tab (mode, key present, running rules signed, plus enforcement, untrust behaviour, spike warning and retention). It has **no control to change it**, and the rules file has no setting for it (the strict parser refuses one).
+- **Why:**
+  - Safe by default: a rules file changed directly in the bucket is refused without anyone having to remember to turn signing on.
+  - Turning it off is a deployment decision made by whoever installs the plugin in the Admin Console, not something an operator or a rules change can do during the day.
+  - Admins can see the state at a glance, which was the missing "deployment health" piece.
+- **Instead of:**
+  - A toggle on the page: anyone able to apply rules could switch the protection off.
+  - A setting in the rules file: the file is the thing being protected.
+  - Silent fallback to unsigned rules when the key is missing: that is exactly the downgrade signing exists to stop.
+- **Consequences:**
+  - **First install:** create the secret `EAGLEGATE_RULES_KEY` (`openssl rand -hex 32`) before the interface starts, then apply the rules once from the page. Until then the firewall denies everything. Labs that don't want this set `rules_signing` to `off`.
+  - Changing the mode means upgrading the plugin (the variable is read at interface start). A key set while the mode is `off` is ignored.
+  - Not yet run in a live COSMOS: how COSMOS treats a `SECRET ENV` whose secret doesn't exist yet is unverified. The firewall reports a missing key either way.
+
 ## Rules editor
 
 ### R1. Supports Core and Enterprise (2026-10-17)
@@ -226,8 +244,8 @@ Each entry covers:
   - The pending file is never loaded at startup.
 - **Why:** an admin always reviews the exact bytes that become active, and a concurrent edit can't slip in.
 
-### R4. Optional HMAC signing of applied rules (2026-10-17)
-- **Decision:** with `EAGLEGATE_RULES_KEY` set, only a signed active file loads, and a lower version is refused on reconnect. Signing is off by default.
+### R4. HMAC signing of applied rules (2026-10-17; on by default since C16)
+- **Decision:** with signing on, only a signed active file loads, and a lower version is refused on reconnect. Originally off unless `EAGLEGATE_RULES_KEY` was set; **C16 made it on by default**.
 - **Why:** it detects someone changing the rules directly in the bucket.
 
 ### R5. Known gaps, left for later (2026-10-17)
@@ -235,7 +253,7 @@ Each entry covers:
 2. A rollback while COSMOS is stopped isn't detected.
 3. History copies are unsigned.
 4. There is no "who applied this".
-5. Signing is off by default.
+5. ~~Signing is off by default.~~ Fixed by C16.
 6. The signing key lives in the interface's environment.
 
 ## SDLS: phase 1, frame checks without keys

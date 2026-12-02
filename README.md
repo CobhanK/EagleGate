@@ -26,8 +26,10 @@ Application Firewall Plugin for OpenC3 COSMOS that protects the satellite downli
 - The gems are uploaded to COSMOS; the sidecar image is not (start it with `run-sidecar`)
 - ./EagleGate/eagle.sh clean will remove from cosmos directory
 - ./EagleGate/eagle.sh run | stop starts or stops the COSMOS containers; ./EagleGate/eagle.sh help lists all commands
+1. In the COSMOS Admin Console, **Secrets**: create `EAGLEGATE_RULES_KEY` (`openssl rand -hex 32`). Rules signing is on by default (see "Rules signing" below); for a lab without it, set the plugin variable `rules_signing` to `off` in the next step
 1. Navigate to Plugins in Cosmos Admin Dashboard
 1. Add Plugin from file -> select the new .gem file in openc3-cosmos-eaglegate
+1. Open **EagleGate Firewall** and apply the rules once (needed for signing)
 
 
 ## Firewall Rules
@@ -41,10 +43,17 @@ Rules live in `targets/EAGLEGATE/rules/firewall_rules.json` and are checked top 
 | `sequence` | Replayed or out-of-order packets (CCSDS sequence count) | `max_gap` |
 | `rate` | Packets arriving faster than the beacon cadence | `min_interval` |
 | `authenticity` | Missing or invalid SDLS-style MAC | `key_env`, `mac_bytes`, `spi` |
+| `text` | Text fields (cFS file names, free text) holding a character, byte or substring the allowlist doesn't permit: control characters, escape sequences, shell and formula starts, hidden NUL data | `fields` (`name`, `offset`, `length`), `encoding` (`ascii`, `utf8`, `raw`), `profile` (`identifier`, `path`, `hex`, `numeric`, `printable`, `safe_text`, `custom`), `also_allow`, `also_deny`, `deny_substrings`, `padding`, `no_formula_start` |
 
-Each type's params are documented on its class in `lib/eaglegate_rule_types.py`. Apply edited rules on a live system with `EAGLEGATE/procedures/apply_firewall_rules.py`.
+Each type's params are documented on its class in `lib/eaglegate_rule_types.py`. The `text` rule checks only the fields you list, against an allowlist, and its reasons never repeat the field's content (details in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md`, section 3). Apply edited rules on a live system with `EAGLEGATE/procedures/apply_firewall_rules.py`.
 
 **Monitor mode:** set the rules' Enforcement setting to `monitor`, or mark one DENY rule `"monitor": true`. The firewall then delivers what it would deny and only records it ("WOULD DENY" in the quarantine). This lets you try new rules without losing telemetry. Every rules change is recorded in the audit log with a reason.
+
+## Rules signing (on by default)
+The firewall signs every rule set it activates (HMAC-SHA256) and loads only a correctly signed one, so a rules file changed directly in the COSMOS bucket is refused. Decision C16.
+- **Needs a key before the first start:** create the COSMOS secret `EAGLEGATE_RULES_KEY` (Admin Console → Secrets) with `openssl rand -hex 32`, install the plugin, then **apply the rules once** from the EagleGate Firewall page. Until then the firewall denies everything, and the page says why.
+- **It is a deployment setting, not a day-to-day one:** the plugin variable `rules_signing` (`on` by default, `off` for labs) is set when the plugin is installed or upgraded. The page shows it read-only on the Rules tab (**Security settings**) and has no control to change it.
+- Setup, rotation and recovery are in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md`, section 5.
 
 ## Quarantine review
 Every rejected packet is stored with the reason, in capped Valkey streams per interface. Admins review them on the **Quarantine** tab of the EagleGate Firewall page (Tools menu):

@@ -65,7 +65,7 @@ why they are admin-only):
     changed file starts them fresh
   * an invalid file never replaces a working rule set (last known good is kept);
     if no valid rules were ever loaded, everything is denied (fail closed)
-  * with a signing key configured (eaglegate_rules_signing.py) the firewall
+  * with signing on (the default, eaglegate_rules_signing.py) the firewall
     signs every set it activates and only loads a correctly signed
     rules_active.json: a file changed directly in the bucket is refused
   * RELOAD_RULES may name the sha256 the editor started from and the sha256 of
@@ -160,7 +160,7 @@ class EaglegateFirewallProtocol(LengthProtocol):
         self.rules_source = None           # "active", "original" or "pending": where the running set came from
         self.persist_error = None          # set when an applied set could not be saved as rules_active.json
         self.rules_store = None            # created on first use, once the scope is final
-        self.signer = RulesSigner()        # reads EAGLEGATE_RULES_KEY; disabled when unset
+        self.signer = RulesSigner()        # signing is on unless EAGLEGATE_RULES_SIGNING=off; key in EAGLEGATE_RULES_KEY
         self.rules_signed = False          # the running set was verified, or signed when applied
         self.rules_text = None             # text of the running set (None: built-in deny-all), for audit diffs
         self.load_error_audited = None     # last load failure written to the audit stream (no repeats)

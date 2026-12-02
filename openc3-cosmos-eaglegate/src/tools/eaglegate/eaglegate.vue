@@ -215,20 +215,8 @@
             density="compact"
             class="mt-2"
           >
-            Rules signing is misconfigured, so the firewall loads and applies no
-            rules: {{ signing.error }}
-          </v-alert>
-          <v-alert
-            v-else-if="!signing.enabled && !readonly"
-            type="info"
-            variant="tonal"
-            density="compact"
-            class="mt-2"
-          >
-            Rules signing is off: anyone with direct access to the COSMOS bucket
-            (its credentials, or root on the host) could change the active rules
-            without EagleGate noticing. Set up {{ signing.key_env }} as
-            described in plugin.txt to turn it on.
+            Rules signing is on but cannot work, so the firewall loads and
+            applies no rules: {{ signing.error }}
           </v-alert>
           <v-alert
             v-if="state.rules.version < 0 && !readonly"
@@ -252,6 +240,51 @@
             may have been changed outside EagleGate: check the diff before
             applying, or load a known good version from History.
           </v-alert>
+        </v-card-text>
+      </v-card>
+
+      <!-- What protects the firewall itself. Read-only on purpose: rules
+           signing is a deployment setting (plugin variable rules_signing,
+           decision C16), not a day-to-day one -->
+      <v-card v-if="state" class="ma-2">
+        <v-card-title class="d-flex align-center">
+          Security settings
+          <v-chip
+            v-if="securityAttention"
+            size="small"
+            color="error"
+            class="ml-2"
+            >needs attention</v-chip
+          >
+          <v-spacer />
+          <span class="text-caption"
+            >Read-only. Rules signing is set when the plugin is installed.</span
+          >
+        </v-card-title>
+        <v-card-text>
+          <v-table density="compact">
+            <tbody>
+              <tr v-for="row in securityRowList" :key="row.label">
+                <th class="text-no-wrap">{{ row.label }}</th>
+                <td class="text-no-wrap">
+                  <v-chip size="x-small" :color="statusColor(row.status)">{{
+                    row.value
+                  }}</v-chip>
+                </td>
+                <td class="text-caption">{{ row.help }}</td>
+              </tr>
+            </tbody>
+          </v-table>
+          <div v-if="state.rules_signing?.mode === 'off'" class="mt-2">
+            <v-alert type="warning" variant="tonal" density="compact">
+              Rules signing is off for this plugin install. To turn it on an
+              admin sets the plugin variable
+              <code>rules_signing</code> to <code>on</code> (Admin Console →
+              Plugins), creates the COSMOS secret
+              <code>{{ signing.key_env }}</code
+              >, and restarts the interface.
+            </v-alert>
+          </div>
         </v-card-text>
       </v-card>
 
@@ -691,6 +724,7 @@ import { quarantineFocus } from '../../widgets/recentRejections.js'
 import RuleEditor from './RuleEditor.vue'
 import SchemaField from './SchemaField.vue'
 import { reasonProblem } from './adminRequest.js'
+import { securityNeedsAttention, securityRows } from './security.js'
 import {
   clone,
   compactDiff,
@@ -851,6 +885,12 @@ export default {
         }
       )
     },
+    securityRowList() {
+      return securityRows(this.state)
+    },
+    securityAttention() {
+      return securityNeedsAttention(this.state)
+    },
     errors() {
       return this.doc && this.schema ? validate(this.doc, this.schema) : []
     },
@@ -895,6 +935,9 @@ export default {
     await this.load()
   },
   methods: {
+    statusColor(status) {
+      return { ok: 'success', warn: 'warning', error: 'error' }[status]
+    },
     // A link from the FIREWALLREJECTIONS widget: open that entry's interface on
     // the Quarantine tab (the review service still decides who may see it)
     applyFocus() {
