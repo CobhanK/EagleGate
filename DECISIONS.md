@@ -141,7 +141,7 @@ Each entry covers:
     - the baseline doesn't learn while the state is raised, and the ceiling always applies (against baseline poisoning);
     - hysteresis: the state rises at once and falls after `spike_clear_windows` calm windows;
     - new rules restart the baseline at the strict floor, and the reason mentions the change for 30 windows.
-  - Every threshold is an admin setting in the rules file's `settings` (`spike_*`), with a default, on the Rules tab (principle P1).
+  - Every threshold is an admin setting in the rules file's `settings` (`spike_*`), with a default, on the page's Settings tab (principle P1; C18).
   - A daemon ticker thread closes windows and publishes once a second, so a spike can clear while the link is silent. It shares a lock with the read thread for publishing.
 - **Instead of:**
   - a separate alerting service or email sender: new code and dependencies, which P2 says to avoid;
@@ -210,7 +210,7 @@ Each entry covers:
 - **Decision:**
   - Signing is on unless the plugin variable `rules_signing` is `off` (default `on`, in both plugins). `plugin.txt` passes it as `ENV EAGLEGATE_RULES_SIGNING`, and exposes the secret `EAGLEGATE_RULES_KEY` only when it isn't `off`.
   - With signing on and no usable key, the firewall **fails closed**: it loads and applies nothing, and says why (`rules_signing.error`, the page, `rules_error`). A value other than `on` or `off` also fails closed.
-  - The EagleGate page **shows** signing in a read-only **Security settings** card on the Rules tab (mode, key present, running rules signed, plus enforcement, untrust behaviour, spike warning and retention). It has **no control to change it**, and the rules file has no setting for it (the strict parser refuses one).
+  - The EagleGate page **shows** signing in a read-only **Security settings** card (on the Settings tab since C18) (mode, key present, running rules signed, plus enforcement, untrust behaviour, spike warning and retention). It has **no control to change it**, and the rules file has no setting for it (the strict parser refuses one).
 - **Why:**
   - Safe by default: a rules file changed directly in the bucket is refused without anyone having to remember to turn signing on.
   - Turning it off is a deployment decision made by whoever installs the plugin in the Admin Console, not something an operator or a rules change can do during the day.
@@ -228,6 +228,13 @@ Each entry covers:
 - **Decision:** the plugin variable `rules_signing` defaults to `off` in both plugins, and an unset `EAGLEGATE_RULES_SIGNING` also means off. Everything else from C16 stays: signing is a deployment setting (only the plugin variable changes it, not the page or the rules file); with `on` and no usable key it fails closed; the read-only **Security settings** card shows the state and, when off, how to turn it on.
 - **Why:** on by default made a fresh install deny everything until an admin had created a secret and applied the rules, which got in the way of first installs and labs. Turning it on stays a deliberate step for deployments that need it.
 - **Consequences:** R5 gap 5 ("signing is off by default") is open again. The Security settings card shows signing as a yellow warning while it is off, so the choice stays visible.
+
+### C18. Settings get their own tab on the EagleGate page (2026-12-02)
+- **Decision:** the page has a **Settings** tab next to **Rules**. It holds the default deny switch (the file's `default_action`), enforcement, the first-packet rule (`untrust_on_first_packet_reject`), the spike warning and retention, grouped into cards, plus the read-only Security settings card. The Rules tab keeps the rules list, description and extension sections (e.g. SDLS `link`).
+- **Only the front end changed.** Settings are still stored in the same rules file and applied through the same review, change reason, upload and `RELOAD_RULES`, so each change is versioned, signed when signing is on, and written to the audit log (`changes.default_action`, `changes.settings`). Both tabs edit the same draft: unsaved edits on either tab are applied together, and both show the same "unsaved changes" state and errors.
+- **Why:** better usability. Rules and the few switches that govern the whole firewall were mixed in one long card.
+- **Instead of:** a separate settings file or command: it would need its own apply, signing and audit path, and could get out of step with the rules.
+- **Groups** come from `src/tools/eaglegate/settingsLayout.js`. A setting it doesn't know goes to "Other settings", so nothing is hidden.
 
 ## Rules editor
 

@@ -103,7 +103,7 @@ Text the spacecraft sends ends up in CSV exports, terminals, logs, scripts and d
 
 **First-packet rule.** If the first packet of a connection is rejected, the connection is treated as untrusted. Everything after it is discarded until the interface reconnects, or until an admin restores trust. The first 4 KB is kept as evidence. A rejection after an allowed first packet only affects that one packet.
 
-- **Turning it off:** set `"settings": {"untrust_on_first_packet_reject": false}` in the rules file. The rules page shows it as a switch. Turn it off behind an extension that already checks the sender (such as the SDLS frame layer), where one unexpected APID would otherwise cut the whole link.
+- **Turning it off:** set `"settings": {"untrust_on_first_packet_reject": false}` in the rules file. The Settings tab of the EagleGate page shows it as a switch (Connection trust). Turn it off behind an extension that already checks the sender (such as the SDLS frame layer), where one unexpected APID would otherwise cut the whole link.
 - **Restore trust:** an admin presses **Restore trust…** on the rules page and gives a reason. The connection keeps its socket and the firewall judges each packet again. This matters for senders that never reconnect on their own, such as the NOS3 radio simulator. How it stays admin-only:
   1. The page writes `requests/restore_trust.json` to the admin-only bucket path.
   2. It sends `RESTORE_TRUST <sha256 of that file>`.
@@ -141,11 +141,13 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 **The tool page** (Tools menu → EagleGate Firewall) shows the running version, source, hit counts and errors. It edits rules through forms generated from `public/eaglegate_rules_schema.json`, warns about check rules placed below an ALLOW for the same packets, deny-all and default-allow, and raises `version` automatically. It shows a diff before applying and can restore any history version (through the same apply). Its validation only gives early feedback; the Python parser decides.
 
+**Rules and Settings tabs (decision C18).** The **Rules** tab holds the rules list, the description and extension sections (such as SDLS `link`). The **Settings** tab holds the file's `default_action` (as a *default deny* switch) and `settings` (enforcement, the first-packet rule, spike warning, retention), grouped into cards (`src/tools/eaglegate/settingsLayout.js`), plus the read-only Security settings card. Both tabs edit the same draft of the same rules file, and either tab's **Review and apply** applies both through the same `RELOAD_RULES`, so a settings change is versioned, signed and audited exactly like a rule change (`changes.default_action`, `changes.settings` in the audit entry).
+
 **Signing (off by default; decisions C16, C17).** With signing on, the firewall signs every rule set it activates and loads only a correctly signed one (`lib/eaglegate_rules_signing.py`):
 - It stores an HMAC-SHA256 of every rule set it activates, as metadata on `rules_active.json` itself, so the file and its signature always change together. The MAC covers a fixed domain label, the bucket key path and the file bytes, so a signature can't be moved to another file or reused for anything else.
 - It only loads a correctly signed active file. A file edited directly in the bucket, signed with another key, carrying a signature made for a different key, or missing its signature is refused: the firewall keeps the running rules, or denies everything on a fresh start. It never falls back to the unsigned plugin original.
 - With signing on and **no usable key** (missing, not hex, or under 32 bytes), it fails closed: nothing loads and nothing can be applied, and the reason is shown (`rules_signing.error`, the page, `rules_error`).
-- **It is a deployment setting, not a day-to-day one.** The plugin variable `rules_signing` (`off` default, or `on`) becomes `EAGLEGATE_RULES_SIGNING` for the interface. The tool page only **shows** it, read-only, in the **Security settings** card on the Rules tab; it has no control to change it, and the rules file has no setting for it. The mode is read at interface start, so changing it means upgrading the plugin.
+- **It is a deployment setting, not a day-to-day one.** The plugin variable `rules_signing` (`off` default, or `on`) becomes `EAGLEGATE_RULES_SIGNING` for the interface. The tool page only **shows** it, read-only, in the **Security settings** card on the Settings tab; it has no control to change it, and the rules file has no setting for it. The mode is read at interface start, so changing it means upgrading the plugin.
 
 *Turn it on (once per installation):*
 1. Generate a key: `openssl rand -hex 32` (64 hex characters; the firewall requires at least 32 bytes).
@@ -255,7 +257,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
   - `FIREWALL_STATUS SPIKE_STATE` uses STATE colours, so COSMOS's limits system raises the notification or alert. It also shows the state in the Limits Monitor and on screens, and records limits events.
   - The firewall adds one notification with the reason (for example "42 rejections in 10 s, normal 0.5; …; mostly auth-hk (40)") and an audit-stream `SPIKE` entry.
   - The figures are in `REJECT_RATE` and `REJECT_BASELINE` (per minute), `SPIKE_REASON`, `SPIKE_TOP_RULE` and `SPIKE_SINCE`.
-- **Settings:** all `spike_*` settings are on the Rules tab, each with a default. `spike_detection: false` turns the warning off.
+- **Settings:** all `spike_*` settings are on the Settings tab (Spike warning), each with a default. `spike_detection: false` turns the warning off.
 - **How it behaves:**
   - Windows with no traffic change nothing.
   - The baseline doesn't learn during a spike.
@@ -268,7 +270,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 ## 6b. Monitor mode (decision C12)
 
-- **Whole rule set:** set `"settings": {"enforcement": "monitor"}`, or pick Enforcement: monitor on the Rules tab.
+- **Whole rule set:** set `"settings": {"enforcement": "monitor"}`, or pick Enforcement: monitor on the Settings tab.
   - Every packet the rules would deny is delivered. It is also quarantined as "WOULD DENY (monitor)", never releasable, and counted in `FIREWALL_STATUS MONITORED`.
   - `ENFORCEMENT` turns yellow, which raises a COSMOS notification, and the page shows a banner.
 - **One rule:** add `"monitor": true` to a DENY rule ("Monitor only" in the rule editor).

@@ -1,4 +1,4 @@
-// The "Security settings" card on the Rules tab (decision C16): what protects
+// The "Security settings" card on the Settings tab (decisions C16, C18): what protects
 // the firewall itself, read-only. Rules signing is a deployment setting (the
 // plugin variable rules_signing), so nothing here changes it: the page only
 // reports what the firewall says in interface_details()["firewall"].

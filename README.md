@@ -47,12 +47,14 @@ Rules live in `targets/EAGLEGATE/rules/firewall_rules.json` and are checked top 
 
 Each type's params are documented on its class in `lib/eaglegate_rule_types.py`. The `text` rule checks only the fields you list, against an allowlist, and its reasons never repeat the field's content (details in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md`, section 3). Apply edited rules on a live system with `EAGLEGATE/procedures/apply_firewall_rules.py`.
 
-**Monitor mode:** set the rules' Enforcement setting to `monitor`, or mark one DENY rule `"monitor": true`. The firewall then delivers what it would deny and only records it ("WOULD DENY" in the quarantine). This lets you try new rules without losing telemetry. Every rules change is recorded in the audit log with a reason.
+**Settings tab:** the EagleGate Firewall page keeps the rule set's settings on their own tab: default deny, enforcement (monitor mode), the first-packet rule, the spike warning thresholds and retention, plus the read-only Security settings card. They are still stored in the same rules file and applied with the rules (one review, one change reason, one audit entry). Decision C18.
+
+**Monitor mode:** set Enforcement to `monitor` on the Settings tab, or mark one DENY rule `"monitor": true`. The firewall then delivers what it would deny and only records it ("WOULD DENY" in the quarantine). This lets you try new rules without losing telemetry. Every rules change is recorded in the audit log with a reason.
 
 ## Rules signing (off by default)
 With signing on, the firewall signs every rule set it activates (HMAC-SHA256) and loads only a correctly signed one, so a rules file changed directly in the COSMOS bucket is refused. Decisions C16 and C17.
 - **Turning it on needs a key before the interface starts:** create the COSMOS secret `EAGLEGATE_RULES_KEY` (Admin Console → Secrets) with `openssl rand -hex 32`, install the plugin, then **apply the rules once** from the EagleGate Firewall page. Until then the firewall denies everything, and the page says why.
-- **It is a deployment setting, not a day-to-day one:** the plugin variable `rules_signing` (`off` by default, `on` to enable) is set when the plugin is installed or upgraded. The page shows it read-only on the Rules tab (**Security settings**) and has no control to change it.
+- **It is a deployment setting, not a day-to-day one:** the plugin variable `rules_signing` (`off` by default, `on` to enable) is set when the plugin is installed or upgraded. The page shows it read-only on the **Settings** tab (**Security settings** card) and has no control to change it.
 - Setup, rotation and recovery are in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md`, section 5.
 
 ## Quarantine review
@@ -63,11 +65,11 @@ Every rejected packet is stored with the reason, in capped Valkey streams per in
 - **Release:** send a wrongly rejected packet on into COSMOS. This is once per entry, audited, and the rules are not checked again.
 - **Export:** download matching entries as JSON or pcap (for Wireshark). Each export is audited.
 - **Audit log tab:** everything admins did and every rules change, newest first, with filters and a JSON export.
-- **Retention:** how many entries are kept, and for how long, are settings on the Rules tab.
+- **Retention:** how many entries are kept, and for how long, are on the **Settings** tab.
 
 Operators see the last 10 rejections (no bytes) with the **`FIREWALLREJECTIONS`** Telemetry Viewer widget (`FIREWALLREJECTIONS EAGLEGATE` in a screen; it is on the shipped Firewall screen).
 
-A **spike warning** compares each 10-second window's rejections with what is normal for the link. ELEVATED raises a COSMOS notification and SPIKE a COSMOS alert, through COSMOS's own limits system (`FIREWALL_STATUS SPIKE_STATE`). The thresholds are settings on the Rules tab.
+A **spike warning** compares each 10-second window's rejections with what is normal for the link. ELEVATED raises a COSMOS notification and SPIKE a COSMOS alert, through COSMOS's own limits system (`FIREWALL_STATUS SPIKE_STATE`). The thresholds are on the **Settings** tab.
 
 The tab needs the `EAGLEGATE_QUARANTINE` microservice that the core plugin installs. Only COSMOS admins can use it; the COSMOS server decides. Details are in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md` (sections 6–6c) and in decisions C5–C14 of `DECISIONS.md`.
 
