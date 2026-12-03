@@ -26,14 +26,14 @@ export function signingRows(state) {
       value: 'Off',
       status: 'warn',
       help:
-        'Disabled when the plugin was installed. Anyone with direct access to the COSMOS bucket ' +
+        'Off (the default for the plugin variable rules_signing). Anyone with direct access to the COSMOS bucket ' +
         '(its credentials, or root on the host) can change the active rules without EagleGate noticing.',
     })
     return rows
   }
   rows.push({
     label: 'Rules signing',
-    value: signing.mode === 'on' ? 'On (default)' : 'Invalid setting',
+    value: signing.mode === 'on' ? 'On' : 'Invalid setting',
     status: signing.mode === 'on' ? 'ok' : 'error',
     help: 'The firewall signs every rule set it activates and loads only a correctly signed one.',
   })

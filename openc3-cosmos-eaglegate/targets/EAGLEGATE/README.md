@@ -141,16 +141,16 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 **The tool page** (Tools menu → EagleGate Firewall) shows the running version, source, hit counts and errors. It edits rules through forms generated from `public/eaglegate_rules_schema.json`, warns about check rules placed below an ALLOW for the same packets, deny-all and default-allow, and raises `version` automatically. It shows a diff before applying and can restore any history version (through the same apply). Its validation only gives early feedback; the Python parser decides.
 
-**Signing (on by default, decision C16).** The firewall signs every rule set it activates and loads only a correctly signed one (`lib/eaglegate_rules_signing.py`):
+**Signing (off by default; decisions C16, C17).** With signing on, the firewall signs every rule set it activates and loads only a correctly signed one (`lib/eaglegate_rules_signing.py`):
 - It stores an HMAC-SHA256 of every rule set it activates, as metadata on `rules_active.json` itself, so the file and its signature always change together. The MAC covers a fixed domain label, the bucket key path and the file bytes, so a signature can't be moved to another file or reused for anything else.
 - It only loads a correctly signed active file. A file edited directly in the bucket, signed with another key, carrying a signature made for a different key, or missing its signature is refused: the firewall keeps the running rules, or denies everything on a fresh start. It never falls back to the unsigned plugin original.
 - With signing on and **no usable key** (missing, not hex, or under 32 bytes), it fails closed: nothing loads and nothing can be applied, and the reason is shown (`rules_signing.error`, the page, `rules_error`).
-- **It is a deployment setting, not a day-to-day one.** The plugin variable `rules_signing` (`on` default, or `off`) becomes `EAGLEGATE_RULES_SIGNING` for the interface. The tool page only **shows** it, read-only, in the **Security settings** card on the Rules tab; it has no control to change it, and the rules file has no setting for it. The mode is read at interface start, so changing it means upgrading the plugin.
+- **It is a deployment setting, not a day-to-day one.** The plugin variable `rules_signing` (`off` default, or `on`) becomes `EAGLEGATE_RULES_SIGNING` for the interface. The tool page only **shows** it, read-only, in the **Security settings** card on the Rules tab; it has no control to change it, and the rules file has no setting for it. The mode is read at interface start, so changing it means upgrading the plugin.
 
-*Set up (once per installation):*
+*Turn it on (once per installation):*
 1. Generate a key: `openssl rand -hex 32` (64 hex characters; the firewall requires at least 32 bytes).
 2. In COSMOS go to **Admin → Secrets** and create a secret named `EAGLEGATE_RULES_KEY` with that value. Keep a copy in your team's password manager: it is not shown again, and losing it means re-applying the rules under a new key.
-3. Install the plugin (the secret must exist before the interface starts; if you create it afterwards, restart the interface).
+3. Install or upgrade the plugin with the variable `rules_signing` set to `on` (the secret must exist before the interface starts; if you create it afterwards, restart the interface).
 4. Open **EagleGate Firewall**. The Security settings card and the banner show that the firewall is denying everything because it has no signed rules. Review the rules and click **Review and apply** (it works without edits in this state). The sha256 then shows a green **signed** chip.
 
 *Day to day:* nothing changes. Edit and apply as usual and every applied version is signed automatically.
@@ -159,7 +159,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 1. Replace the value of the `EAGLEGATE_RULES_KEY` secret and restart the interface (Admin → Interfaces, or reinstall the plugin) so it picks up the new key.
 2. The old `rules_active.json` now fails its check, so the firewall denies everything on a fresh start. Apply the rules again from the page, which signs them with the new key. Do this right after the restart to keep the gap short.
 
-*Turn it off (labs only):* upgrade or reinstall the plugin with the variable `rules_signing` set to `off`. The firewall goes back to loading `rules_active.json` unsigned; the secret is no longer exposed, and the Security settings card shows a warning. Applying again clears the old signature. The SDLS plugin has the same variable for its interface.
+*Turn it off:* upgrade or reinstall the plugin with the variable `rules_signing` set to `off` (the default). The firewall goes back to loading `rules_active.json` unsigned; the secret is no longer exposed, and the Security settings card shows a warning. Applying again clears the old signature. The SDLS plugin has the same variable for its interface.
 
 *When the page says a file "failed its signature check":* the active file was changed outside EagleGate, or the key changed. Don't trust it. Look at the stored rules (the page shows a warning and the diff), load a known good version from **History** if in doubt, and apply. Also check who has access to the COSMOS bucket credentials.
 
@@ -184,7 +184,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 | 6 | Last-known-good: a refused file never replaces the running rules | Losing filtering because of a bad edit |
 | 7 | Fail closed: no trustworthy rules means deny everything | Running without a firewall |
 | 8 | `base_sha256` / `pending_sha256` checks on apply | One admin silently overwriting another's change |
-| 9 | HMAC signature on `rules_active.json` (on by default, C16), bound to its bucket key | Direct bucket edits, swapped files, wrong keys |
+| 9 | HMAC signature on `rules_active.json` (when `rules_signing` is `on`; off by default, C17), bound to its bucket key | Direct bucket edits, swapped files, wrong keys |
 | 10 | Rollback check on reconnect (signing on) | Putting back an older signed copy while the firewall runs |
 | 11 | Keys only in COSMOS secrets/env, never in rule files, details, logs or the page | Leaking the signing or authenticity keys |
 | 12 | Unchanged rules keep sequence/rate state | Resetting replay protection by re-applying or reconnecting |
@@ -196,7 +196,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 **Known limits:**
 - **COSMOS Core has no admin role:** anyone with the COSMOS password can change the rules.
-- **Signing off (by choice at install):** direct bucket access can change the rules undetected.
+- **Signing off (the default):** direct bucket access can change the rules undetected.
 - **Signing on:** an older signed copy put back *while the firewall is stopped* is accepted at the next start. The firewall has nothing to compare against after a restart.
 - **History copies are not signed.** A restore always goes through review and apply, so check the diff.
 - **EagleGate cannot see who applied a change.** Use the COSMOS logs (control 15).

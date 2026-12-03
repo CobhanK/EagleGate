@@ -26,10 +26,10 @@ Application Firewall Plugin for OpenC3 COSMOS that protects the satellite downli
 - The gems are uploaded to COSMOS; the sidecar image is not (start it with `run-sidecar`)
 - ./EagleGate/eagle.sh clean will remove from cosmos directory
 - ./EagleGate/eagle.sh run | stop starts or stops the COSMOS containers; ./EagleGate/eagle.sh help lists all commands
-1. In the COSMOS Admin Console, **Secrets**: create `EAGLEGATE_RULES_KEY` (`openssl rand -hex 32`). Rules signing is on by default (see "Rules signing" below); for a lab without it, set the plugin variable `rules_signing` to `off` in the next step
+1. Optional, recommended for operations: turn on rules signing (see "Rules signing" below). Create `EAGLEGATE_RULES_KEY` under **Secrets** in the COSMOS Admin Console (`openssl rand -hex 32`), and set the plugin variable `rules_signing` to `on` in the next step
 1. Navigate to Plugins in Cosmos Admin Dashboard
 1. Add Plugin from file -> select the new .gem file in openc3-cosmos-eaglegate
-1. Open **EagleGate Firewall** and apply the rules once (needed for signing)
+1. With signing on: open **EagleGate Firewall** and apply the rules once
 
 
 ## Firewall Rules
@@ -49,10 +49,10 @@ Each type's params are documented on its class in `lib/eaglegate_rule_types.py`.
 
 **Monitor mode:** set the rules' Enforcement setting to `monitor`, or mark one DENY rule `"monitor": true`. The firewall then delivers what it would deny and only records it ("WOULD DENY" in the quarantine). This lets you try new rules without losing telemetry. Every rules change is recorded in the audit log with a reason.
 
-## Rules signing (on by default)
-The firewall signs every rule set it activates (HMAC-SHA256) and loads only a correctly signed one, so a rules file changed directly in the COSMOS bucket is refused. Decision C16.
-- **Needs a key before the first start:** create the COSMOS secret `EAGLEGATE_RULES_KEY` (Admin Console → Secrets) with `openssl rand -hex 32`, install the plugin, then **apply the rules once** from the EagleGate Firewall page. Until then the firewall denies everything, and the page says why.
-- **It is a deployment setting, not a day-to-day one:** the plugin variable `rules_signing` (`on` by default, `off` for labs) is set when the plugin is installed or upgraded. The page shows it read-only on the Rules tab (**Security settings**) and has no control to change it.
+## Rules signing (off by default)
+With signing on, the firewall signs every rule set it activates (HMAC-SHA256) and loads only a correctly signed one, so a rules file changed directly in the COSMOS bucket is refused. Decisions C16 and C17.
+- **Turning it on needs a key before the interface starts:** create the COSMOS secret `EAGLEGATE_RULES_KEY` (Admin Console → Secrets) with `openssl rand -hex 32`, install the plugin, then **apply the rules once** from the EagleGate Firewall page. Until then the firewall denies everything, and the page says why.
+- **It is a deployment setting, not a day-to-day one:** the plugin variable `rules_signing` (`off` by default, `on` to enable) is set when the plugin is installed or upgraded. The page shows it read-only on the Rules tab (**Security settings**) and has no control to change it.
 - Setup, rotation and recovery are in `openc3-cosmos-eaglegate/targets/EAGLEGATE/README.md`, section 5.
 
 ## Quarantine review

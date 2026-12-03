@@ -7,9 +7,10 @@ signing on, the firewall stores an HMAC-SHA256 of each file it activates (as
 object metadata, so file and signature change together) and refuses an active
 file whose HMAC does not match.
 
-Signing is ON BY DEFAULT (decision C16). It is a deployment setting, not a
-day-to-day one: the plugin variable `rules_signing` (on | off, default on,
-Admin Console > Plugins) becomes EAGLEGATE_RULES_SIGNING for the interface.
+Signing is OFF BY DEFAULT (decision C17, which reverses C16's default). It is a
+deployment setting, not a day-to-day one: the plugin variable `rules_signing`
+(on | off, default off, Admin Console > Plugins) becomes EAGLEGATE_RULES_SIGNING
+for the interface; unset also means off.
 The EagleGate page shows it read-only and cannot change it, and the rules file
 cannot change it either.
 
@@ -29,7 +30,7 @@ import hmac
 import os
 
 KEY_ENV = "EAGLEGATE_RULES_KEY"
-MODE_ENV = "EAGLEGATE_RULES_SIGNING"  # "on" (default) or "off"; set by the plugin variable rules_signing
+MODE_ENV = "EAGLEGATE_RULES_SIGNING"  # "off" (default) or "on"; set by the plugin variable rules_signing
 MIN_KEY_BYTES = 32
 SIGNATURE_METADATA = "eaglegate-hmac"  # S3 user metadata key (x-amz-meta-eaglegate-hmac)
 DOMAIN = b"eaglegate-rules-active-v1"  # so this key's MACs can never be reused for anything else
@@ -39,7 +40,7 @@ class RulesSigner:
     def __init__(self, key_env=KEY_ENV, mode=None):
         self.key_env = key_env
         self.mode = (os.environ.get(MODE_ENV) if mode is None else mode)
-        self.mode = "on" if self.mode in (None, "") else str(self.mode).strip().lower()
+        self.mode = "off" if self.mode in (None, "") else str(self.mode).strip().lower()
         self.enabled = False   # signing is required (even with a broken or missing key: then nothing loads)
         self.error = None      # why the key is unusable
         self.key_configured = False

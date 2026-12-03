@@ -277,12 +277,11 @@
           </v-table>
           <div v-if="state.rules_signing?.mode === 'off'" class="mt-2">
             <v-alert type="warning" variant="tonal" density="compact">
-              Rules signing is off for this plugin install. To turn it on an
-              admin sets the plugin variable
-              <code>rules_signing</code> to <code>on</code> (Admin Console →
-              Plugins), creates the COSMOS secret
-              <code>{{ signing.key_env }}</code
-              >, and restarts the interface.
+              Rules signing is off (the default). To turn it on an admin creates
+              the COSMOS secret <code>{{ signing.key_env }}</code
+              >, upgrades the plugin with the variable
+              <code>rules_signing</code> set to <code>on</code> (Admin Console →
+              Plugins), and then applies the rules once on this page.
             </v-alert>
           </div>
         </v-card-text>

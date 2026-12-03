@@ -10,6 +10,9 @@ export default defineConfig({
   build: {
     outDir: 'tools/widgets/FirewallrejectionsWidget',
     emptyOutDir: true,
+    // COSMOS's WidgetModel#deploy uploads <widget>.js AND <widget>.js.map and fails the
+    // whole plugin install (ENOENT) when the map is missing
+    sourcemap: true,
     lib: {
       entry: './src/widgets/FirewallrejectionsWidget.vue',
       name: 'FirewallrejectionsWidget',

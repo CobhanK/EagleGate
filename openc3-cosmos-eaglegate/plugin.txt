@@ -10,14 +10,14 @@ VARIABLE port 8080
 VARIABLE fw_max_length 1024
 # Port of the quarantine review microservice inside the operator container
 VARIABLE quarantine_port 7720
-# Rules signing (decision C16): on (default) or off. With "on", the firewall signs
+# Rules signing (decisions C16, C17): off (default) or on. With "on", the firewall signs
 # every rule set it activates and loads only a correctly signed one, so a rules
 # file changed directly in the COSMOS bucket is refused. Needs the COSMOS secret
 # EAGLEGATE_RULES_KEY (Admin Console > Secrets; `openssl rand -hex 32`) BEFORE
 # the interface starts; until the rules are applied once from the EagleGate
 # Firewall page the firewall denies everything. This is a deployment setting:
 # the EagleGate page only shows it. Changing it means upgrading this plugin.
-VARIABLE rules_signing on
+VARIABLE rules_signing off
 
 TARGET EAGLEGATE <%= eaglegate_target_name %>
   # Decom tlm and cmd data in the time-series database is kept forever by default.

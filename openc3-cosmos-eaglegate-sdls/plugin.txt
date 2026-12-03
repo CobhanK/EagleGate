@@ -21,10 +21,10 @@ VARIABLE fw_max_length 1024
 # Targets whose packets arrive inside the frames, space separated (e.g. the
 # mission's or NOS3's targets). UNKNOWN maps nothing.
 VARIABLE packet_targets UNKNOWN
-# Rules signing: on (default) or off. Same meaning as in the core plugin (decision C16):
-# needs the COSMOS secret EAGLEGATE_RULES_KEY before the interface starts, and the rules
+# Rules signing: off (default) or on. Same meaning as in the core plugin (decisions C16, C17).
+# With on it needs the COSMOS secret EAGLEGATE_RULES_KEY before the interface starts, and the rules
 # (including the link section) must be applied once from the EagleGate Firewall page.
-VARIABLE rules_signing on
+VARIABLE rules_signing off
 
 TARGET EAGLEGATE_SDLS <%= sdls_target_name %>
 

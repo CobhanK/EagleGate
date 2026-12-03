@@ -48,7 +48,7 @@ def firewall(iface):
 
 
 def test_signing_is_off_only_when_the_deployment_says_so():
-    """conftest sets EAGLEGATE_RULES_SIGNING=off; that is the plugin variable rules_signing."""
+    """conftest sets EAGLEGATE_RULES_SIGNING=off, as the default plugin variable rules_signing does."""
     iface, proto, store = build()
     store.pending = V2
     iface.protocol_cmd("RELOAD_RULES", read_write="READ")
@@ -58,10 +58,18 @@ def test_signing_is_off_only_when_the_deployment_says_so():
                                                 "running_signed": False}
 
 
-def test_signing_is_on_by_default(monkeypatch):
+def test_signing_is_off_by_default(monkeypatch):
+    """Decision C17: unset means off, even with a key present."""
     monkeypatch.delenv(MODE_ENV)
+    monkeypatch.setenv(KEY_ENV, KEY)
     signer = RulesSigner()
-    assert signer.enabled and signer.mode == "on" and not signer.usable
+    assert not signer.enabled and signer.mode == "off" and signer.error is None
+
+
+def test_on_without_a_key_says_what_to_do(monkeypatch):
+    monkeypatch.setenv(MODE_ENV, "on")
+    signer = RulesSigner()
+    assert signer.enabled and not signer.usable
     assert "no key is configured" in signer.error and KEY_ENV in signer.error
 
 
@@ -227,12 +235,12 @@ def _plugin_txt(path):
 
 @pytest.mark.parametrize("path", ["PLUGIN_TXT", "SDLS_PLUGIN_TXT"])
 def test_plugin_txt_signs_by_default_and_wires_the_secret(path):
-    """Decision C16: variable rules_signing defaults to on, becomes the interface's ENV, and only
-    then is the key secret exposed; off must not require the secret to exist."""
+    """Decisions C16/C17: variable rules_signing defaults to off and becomes the interface's ENV;
+    only when it is not off is the key secret exposed (off must not require the secret)."""
     import conftest
     text = _plugin_txt(conftest.PLUGIN_TXT if path == "PLUGIN_TXT"
                        else conftest.PLUGIN_TXT.replace("openc3-cosmos-eaglegate", "openc3-cosmos-eaglegate-sdls"))
-    assert "VARIABLE rules_signing on\n" in text
+    assert "VARIABLE rules_signing off\n" in text
     assert f"ENV {MODE_ENV} <%= rules_signing %>" in text
     lines = text.splitlines()
     secret = next(i for i, l in enumerate(lines) if l.strip() == f"SECRET ENV {KEY_ENV} {KEY_ENV}")

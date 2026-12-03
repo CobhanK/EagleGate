@@ -60,7 +60,7 @@ Design decisions and findings are in [../DECISIONS.md](../DECISIONS.md).
 | `frame_host` / `frame_port` | `radio-sim` / `8011` | Where frames come from (UDP) |
 | `mode` | `enforce` | `enforce`: packets that pass go on to COSMOS. `monitor`: everything is checked, counted and quarantined, but nothing is passed on and nothing is discarded as untrusted (a shadow of the real link) |
 | `fw_max_length` | `1024` | Largest packet the firewall accepts. Also bounds reassembly |
-| `rules_signing` | `on` | Sign the applied rules (including the `link` section) and load only signed ones. Needs the COSMOS secret `EAGLEGATE_RULES_KEY` before the interface starts, and the rules applied once from the page. `off` for labs. Shown read-only on the page; see the core README, section 5 |
+| `rules_signing` | `off` | `on`: sign the applied rules (including the `link` section) and load only signed ones. Needs the COSMOS secret `EAGLEGATE_RULES_KEY` before the interface starts, and the rules applied once from the page. Shown read-only on the page; see the core README, section 5 |
 | `packet_targets` | `UNKNOWN` | Targets whose packets arrive in the frames (space separated), so COSMOS can identify them. `UNKNOWN` maps nothing |
 
 **Interface type:** use UDP (the default) or a TCP **client** interface. **Do not use a TCP server interface:**

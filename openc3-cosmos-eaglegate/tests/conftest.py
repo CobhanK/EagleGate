@@ -61,8 +61,8 @@ class FakeValkey:
 
 @pytest.fixture(autouse=True)
 def signing_off(monkeypatch):
-    """Rules signing is ON by default (decision C16); most tests run without a key.
-    test_rules_signing.py turns it on."""
+    """Rules signing is off by default (decision C17), and most tests run without a key.
+    Set explicitly so a developer's own environment can't turn it on; test_rules_signing.py does."""
     monkeypatch.setenv("EAGLEGATE_RULES_SIGNING", "off")
     monkeypatch.delenv("EAGLEGATE_RULES_KEY", raising=False)
 
