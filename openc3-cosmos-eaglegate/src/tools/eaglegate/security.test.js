@@ -10,7 +10,7 @@ import {
 
 const on = {
   enabled: true,
-  mode: 'on',
+  mode: 'manual',
   key_env: 'EAGLEGATE_RULES_KEY',
   key_configured: true,
   error: null,
@@ -18,7 +18,7 @@ const on = {
 }
 const byLabel = (rows) => Object.fromEntries(rows.map((r) => [r.label, r]))
 
-test('signing on with a key and signed rules is all ok', () => {
+test('manual signing with a key and signed rules is all ok', () => {
   const rows = byLabel(signingRows({ rules_signing: on }))
   assert.equal(rows['Rules signing'].status, 'ok')
   assert.equal(rows['Signing key'].value, 'Configured (EAGLEGATE_RULES_KEY)')
@@ -26,7 +26,7 @@ test('signing on with a key and signed rules is all ok', () => {
   assert.equal(securityNeedsAttention({ rules_signing: on }), false)
 })
 
-test('signing on without a key is an error that says what to do', () => {
+test('manual signing without a key is an error that says what to do', () => {
   const state = {
     rules_signing: {
       ...on,
@@ -85,4 +85,76 @@ test('rules settings are reported but never as errors', () => {
   assert.equal(rows['Spike warning'].value, 'Off')
   assert.equal(rows['Quarantine kept'].value, '500 entries, 7 days')
   assert.match(rows['Quarantine kept'].help, /900/)
+})
+
+test('auto signing shows when its key was generated, never the key', () => {
+  const state = {
+    rules_signing: {
+      enabled: true,
+      mode: 'auto',
+      key_source: 'valkey',
+      key_configured: true,
+      key_created_at: '2026-12-03T06:00:00Z',
+      error: null,
+      running_signed: true,
+    },
+  }
+  const rows = byLabel(signingRows(state))
+  assert.equal(rows['Rules signing'].value, 'Auto (default)')
+  assert.match(rows['Rules signing'].help, /Valkey/)
+  assert.equal(
+    rows['Signing key'].value,
+    'Generated 2026-12-03T06:00:00Z (Valkey)',
+  )
+  assert.equal(securityNeedsAttention(state), false)
+})
+
+test('auto signing with Valkey unavailable is an error', () => {
+  const rows = byLabel(
+    signingRows({
+      rules_signing: {
+        enabled: true,
+        mode: 'auto',
+        key_configured: false,
+        error: 'could not get the auto signing key from Valkey',
+        running_signed: false,
+      },
+    }),
+  )
+  assert.equal(rows['Signing key'].status, 'error')
+  assert.match(rows['Signing key'].help, /Valkey/)
+})
+
+test('an external key service shows which key, and errors in red', () => {
+  const state = {
+    rules_signing: {
+      enabled: true,
+      mode: 'vault',
+      key_source: 'vault',
+      key_configured: true,
+      kms_key: 'transit/eaglegate-rules at https://vault.example:8200',
+      error: null,
+      running_signed: true,
+    },
+  }
+  const rows = byLabel(signingRows(state))
+  assert.equal(rows['Rules signing'].value, 'Vault / OpenBao Transit')
+  assert.match(rows['Rules signing'].help, /never enters COSMOS/)
+  assert.equal(
+    rows['Signing key'].value,
+    'transit/eaglegate-rules at https://vault.example:8200',
+  )
+  const broken = byLabel(
+    signingRows({
+      rules_signing: {
+        ...state.rules_signing,
+        mode: 'aws-kms',
+        key_configured: false,
+        error:
+          'aws-kms signing is misconfigured: EAGLEGATE_RULES_KMS_KEY is not set',
+      },
+    }),
+  )
+  assert.equal(broken['Rules signing'].value, 'AWS KMS')
+  assert.equal(broken['Signing key'].status, 'error')
 })

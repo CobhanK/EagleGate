@@ -595,7 +595,7 @@
 
       <!-- What protects the firewall itself. Read-only on purpose: rules
            signing is a deployment setting (plugin variable rules_signing,
-           decisions C16, C17), not a day-to-day one -->
+           decisions C16, C17, C19), not a day-to-day one -->
       <v-card v-if="state" class="ma-2">
         <v-card-title class="d-flex align-center">
           Security settings
@@ -627,11 +627,14 @@
           </v-table>
           <div v-if="state.rules_signing?.mode === 'off'" class="mt-2">
             <v-alert type="warning" variant="tonal" density="compact">
-              Rules signing is off (the default). To turn it on an admin creates
-              the COSMOS secret <code>{{ signing.key_env }}</code
-              >, upgrades the plugin with the variable
-              <code>rules_signing</code> set to <code>on</code> (Admin Console →
-              Plugins), and then applies the rules once on this page.
+              Rules signing is off. To turn it on an admin upgrades the plugin
+              with the variable <code>rules_signing</code> set to
+              <code>auto</code> (Admin Console → Plugins; no other setup), or to
+              <code>manual</code> with the key in the COSMOS secret
+              <code>{{ signing.key_env }}</code
+              >, or to <code>vault</code>, <code>aws-kms</code> or
+              <code>gcp-kms</code> for an external key service, and then applies
+              the rules once on this page.
             </v-alert>
           </div>
         </v-card-text>

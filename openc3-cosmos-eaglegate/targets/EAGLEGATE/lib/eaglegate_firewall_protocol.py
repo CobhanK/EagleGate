@@ -65,7 +65,7 @@ why they are admin-only):
     changed file starts them fresh
   * an invalid file never replaces a working rule set (last known good is kept);
     if no valid rules were ever loaded, everything is denied (fail closed)
-  * with signing on (plugin variable rules_signing, eaglegate_rules_signing.py) the firewall
+  * with signing on (auto by default, or manual; eaglegate_rules_signing.py) the firewall
     signs every set it activates and only loads a correctly signed
     rules_active.json: a file changed directly in the bucket is refused
   * RELOAD_RULES may name the sha256 the editor started from and the sha256 of
@@ -90,6 +90,7 @@ packets. They use the "Extension API" methods below.
 Packets leaving this protocol are still UNIDENTIFIED; COSMOS identifies them
 afterwards in the interface microservice.
 """
+import hashlib
 import threading
 import time
 from collections import deque
@@ -104,7 +105,8 @@ from eaglegate_quarantine import (RECENT_COUNT, RECENT_PACKET, QuarantineWriter,
 from eaglegate_rules_error import RulesError
 from eaglegate_rules_audit import rules_changes, summary
 from eaglegate_rules_parser import TOP_LEVEL_KEYS, parse_rules
-from eaglegate_rules_signing import RulesSigner
+from eaglegate_rules_kms import KmsUnavailable
+from eaglegate_rules_signing import AutoKeyStore, RulesSigner, auto_key_name
 from eaglegate_rules_store import RulesStore
 from eaglegate_ruleset import Ruleset
 from eaglegate_spike import SPIKE, STATE_NAMES, SpikeDetector
@@ -127,6 +129,12 @@ STATUS_INTERVAL = 1.0    # seconds between FIREWALL_STATUS packets while rejecti
 TICK_SECONDS = 1.0       # how often the ticker thread closes spike windows and publishes
 NOTIFICATION = "notification"  # COSMOS Logger type: shown in every tool's notification menu
 
+
+
+def _digest(text):
+    """sha256 of a rules file, for remembering which file a signature was checked for."""
+    body = text.encode("utf-8") if isinstance(text, str) else (text or b"")
+    return hashlib.sha256(body).hexdigest()
 
 class EaglegateFirewallProtocol(LengthProtocol):
     # Extensions look for this attribute to find the firewall on their interface
@@ -160,7 +168,9 @@ class EaglegateFirewallProtocol(LengthProtocol):
         self.rules_source = None           # "active", "original" or "pending": where the running set came from
         self.persist_error = None          # set when an applied set could not be saved as rules_active.json
         self.rules_store = None            # created on first use, once the scope is final
-        self.signer = RulesSigner()        # signing is off unless EAGLEGATE_RULES_SIGNING=on; key in EAGLEGATE_RULES_KEY
+        self.signer = RulesSigner()        # EAGLEGATE_RULES_SIGNING: auto (default, key in Valkey), manual, off
+        self.signing_keys = None           # the auto mode key's Valkey hash, created on first use
+        self.verified_signature = None     # (bucket key, sha256, signature) last verified or signed
         self.rules_signed = False          # the running set was verified, or signed when applied
         self.rules_text = None             # text of the running set (None: built-in deny-all), for audit diffs
         self.load_error_audited = None     # last load failure written to the audit stream (no repeats)
@@ -682,15 +692,24 @@ class EaglegateFirewallProtocol(LengthProtocol):
         try:
             text, signature = self.store().read_active()
             source = "active"
+            bootstrap = False
             if self.signer.enabled:
-                self._check_signature(text, signature)
+                self.signer.prepare(self._signing_keys())
+                if self.signer.usable and not self.signer.bootstrapped:
+                    # First use of a new auto key: trust the rules the bucket holds, once,
+                    # and sign them (audited as SIGNING_BOOTSTRAP)
+                    bootstrap = True
+                    if text is None:
+                        text, source = self.store().read_original(), "original"
+                else:
+                    self._check_signature(text, signature)
             elif text is None:
                 text, source = self.store().read_original(), "original"
             if text is None:
                 raise RulesError(f"no rules found: neither {self.store().keys['active']} "
                                  f"nor the plugin's {self.rules_file} exists")
             new_ruleset = parse_rules(text, self._extensions())
-            if self.signer.enabled and 0 <= new_ruleset.version < self.ruleset.version:
+            if self.signer.enabled and not bootstrap and 0 <= new_ruleset.version < self.ruleset.version:
                 # A valid signature on an OLD file: someone put back a previous copy
                 raise RulesError(f"{self.store().keys['active']} is version {new_ruleset.version}, older than "
                                  f"the running version {self.ruleset.version}; refusing a rollback. "
@@ -706,22 +725,57 @@ class EaglegateFirewallProtocol(LengthProtocol):
         previous = (self.ruleset, self.rules_text)
         changed = self._swap(new_ruleset, source, text)
         self.rules_signed = self.signer.enabled
+        if bootstrap:
+            self._bootstrap_signing(text, new_ruleset, source)
         if changed:
             self._audit_rules("LOAD_RULES", previous, f"loaded the {source} rules")
         return True
 
+    def _signing_keys(self):
+        if self.signing_keys is None:
+            self.signing_keys = AutoKeyStore(auto_key_name(self.scope, self.target_name))
+        return self.signing_keys
+
+    def _bootstrap_signing(self, text, ruleset, source):
+        """Auto mode, first use of the key: sign the rules just loaded and save them
+        as the signed active file. Until that save works, the next start bootstraps again."""
+        signature = self.signer.sign(self.store().keys["active"], text)
+        if not self.store().save_active(text, ruleset.version, ruleset.sha256, signature):
+            self.rules_signed = False
+            self.persist_error = f"could not save the signed {self.store().keys['active']}: {self.store().last_error}"
+            Logger.error(f"{self._name()} firewall: {self.persist_error}")
+            return
+        try:
+            self.signer.bootstrap_done(self._signing_keys())
+        except Exception as error:
+            Logger.error(f"{self._name()} firewall: could not record the signing bootstrap in Valkey: {error}")
+        self.persist_error = None
+        self.record_admin_action(
+            "SIGNING_BOOTSTRAP", True,
+            f"auto rules signing started: a new key was generated (in Valkey) and the {source} rules, "
+            f"version {ruleset.version} (sha256 {ruleset.sha256[:12]}), were trusted once and signed",
+            version=ruleset.version, sha256=ruleset.sha256, source=source)
+
     def _check_signature(self, text, signature):
         key = self.store().keys["active"]
+        if self.signer.usable and self.verified_signature == (key, _digest(text), signature):
+            return  # this exact file and signature were checked already (no key-service call per reconnect)
         if not self.signer.usable:
             raise RulesError(f"rules signing is misconfigured ({self.signer.error}); "
                              "loading no rules until it is fixed")
         if text is None:
             raise RulesError(f"rules signing is on, but there is no signed {key} yet; "
                              "apply the rules from the EagleGate Firewall page to create it")
-        if not self.signer.verify(key, text, signature):
+        try:
+            valid = self.signer.verify(key, text, signature)
+        except KmsUnavailable as error:
+            raise RulesError(f"could not check the rules' signature, the key service is unavailable ({error}); "
+                             "keeping the rules already verified (fail closed)") from None
+        if not valid:
             raise RulesError(f"{key} failed its signature check: it was changed outside EagleGate "
                              "(or signed with a different key). Re-apply the rules from the "
                              "EagleGate Firewall page")
+        self.verified_signature = (key, _digest(text), signature)
 
     def apply_pending(self, base_sha256=None, pending_sha256=None, request_sha256=None):
         """Validate rules_pending.json and make it the running and startup set.
@@ -746,6 +800,8 @@ class EaglegateFirewallProtocol(LengthProtocol):
             text = self.store().read_pending()
             if text is None:
                 return self.load_active()
+            if self.signer.enabled:
+                self.signer.prepare(self._signing_keys())
             if self.signer.enabled and not self.signer.usable:
                 # An unsigned active file would be refused at the next restart
                 raise RulesError(f"rules signing is misconfigured ({self.signer.error}); cannot apply")
@@ -763,9 +819,22 @@ class EaglegateFirewallProtocol(LengthProtocol):
             return self.record_admin_action("RELOAD_RULES", False, f"rules not applied: {self.rules_error}; "
                                             f"keeping version {self.ruleset.version}", request,
                                             pending_sha256=pending_sha256 or "")
-        signature = self.signer.sign(self.store().keys["active"], text) if self.signer.usable else None
+        try:
+            signature = self.signer.sign(self.store().keys["active"], text) if self.signer.usable else None
+        except KmsUnavailable as error:
+            self._rules_failed(RulesError(f"could not sign the rules, the key service is unavailable ({error})"))
+            return self.record_admin_action("RELOAD_RULES", False, f"rules not applied: {self.rules_error}; "
+                                            f"keeping version {self.ruleset.version}", request,
+                                            pending_sha256=pending_sha256 or "")
         if self.store().save_active(text, new_ruleset.version, new_ruleset.sha256, signature):
+            if signature is not None:
+                self.verified_signature = (self.store().keys["active"], _digest(text), signature)
             self.persist_error = None
+            if signature is not None:
+                try:
+                    self.signer.bootstrap_done(self._signing_keys())  # auto: an apply also bootstraps
+                except Exception as error:
+                    Logger.error(f"{self._name()} firewall: could not record the signing bootstrap: {error}")
         else:
             # Running now, but a restart would bring back the previous set: say so loudly
             self.persist_error = f"could not save {self.store().keys['active']}: {self.store().last_error}"
