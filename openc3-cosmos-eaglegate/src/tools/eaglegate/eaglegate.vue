@@ -99,10 +99,20 @@
       Monitor mode: {{ interfaceName }}'s firewall is delivering every packet
       and only recording what its rules would deny (Quarantine tab, "WOULD
       DENY"). The structural header check still applies. Set Enforcement to
-      enforce in the rules' settings to block again.
+      enforce on the Settings tab to block again.
     </v-alert>
     <v-tabs v-model="tab" class="mx-2" color="primary">
       <v-tab value="rules">Rules</v-tab>
+      <v-tab value="settings">
+        Settings
+        <v-chip
+          v-if="securityAttention"
+          size="x-small"
+          color="error"
+          class="ml-1"
+          >!</v-chip
+        >
+      </v-tab>
       <v-tab value="link">Link status</v-tab>
       <v-tab value="quarantine">Quarantine</v-tab>
       <v-tab value="audit">Audit log</v-tab>
@@ -215,20 +225,8 @@
             density="compact"
             class="mt-2"
           >
-            Rules signing is misconfigured, so the firewall loads and applies no
-            rules: {{ signing.error }}
-          </v-alert>
-          <v-alert
-            v-else-if="!signing.enabled && !readonly"
-            type="info"
-            variant="tonal"
-            density="compact"
-            class="mt-2"
-          >
-            Rules signing is off: anyone with direct access to the COSMOS bucket
-            (its credentials, or root on the host) could change the active rules
-            without EagleGate noticing. Set up {{ signing.key_env }} as
-            described in plugin.txt to turn it on.
+            Rules signing is on but cannot work, so the firewall loads and
+            applies no rules: {{ signing.error }}
           </v-alert>
           <v-alert
             v-if="state.rules.version < 0 && !readonly"
@@ -296,41 +294,17 @@
             rules (range, sequence, rate, authenticity, text) go above the ALLOW
             rules they protect.
           </div>
-          <v-row dense>
-            <v-col cols="12" md="3">
-              <v-select
-                v-model="doc.default_action"
-                :items="schema.actions"
-                label="When no rule fires"
-                :readonly="readonly"
-              />
-            </v-col>
-            <v-col cols="12" md="9">
-              <v-text-field
-                v-model="doc.description"
-                label="Description"
-                :readonly="readonly"
-              />
-            </v-col>
-          </v-row>
-
-          <div class="text-subtitle-2">Settings</div>
-          <v-row dense>
-            <v-col
-              v-for="(spec, key) in schema.settings"
-              :key="key"
-              cols="12"
-              md="6"
-            >
-              <schema-field
-                :spec="spec"
-                :model-value="settingValue(doc, schema, key)"
-                :label="spec.title || key"
-                :readonly="readonly"
-                @update:model-value="setSetting(doc, schema, key, $event)"
-              />
-            </v-col>
-          </v-row>
+          <v-text-field
+            v-model="doc.description"
+            label="Description"
+            :readonly="readonly"
+          />
+          <div class="text-caption mb-2">
+            When no rule fires: <strong>{{ doc.default_action }}</strong
+            >. Settings such as default deny, enforcement and the first-packet
+            rule are on the
+            <a href="#" @click.prevent="tab = 'settings'">Settings tab</a>.
+          </div>
 
           <v-expansion-panels
             v-if="Object.keys(schema.extensions || {}).length"
@@ -515,6 +489,158 @@
       </v-card>
     </div>
 
+    <!-- Settings: the same rules file as the Rules tab (settings and
+         default_action), shown on its own. Applying goes through the same
+         review, upload and RELOAD_RULES, so every change is versioned, signed
+         when signing is on, and written to the audit log with the reason -->
+    <div v-show="tab === 'settings'">
+      <v-card v-if="doc && schema" class="ma-2">
+        <v-card-title class="d-flex align-center">
+          Firewall settings
+          <v-chip v-if="dirty" size="small" color="warning" class="ml-2"
+            >unsaved changes</v-chip
+          >
+        </v-card-title>
+        <v-card-text>
+          <div class="text-caption">
+            Stored in the same rules file as the rules and applied with them:
+            one review, one change reason, one audit log entry. Unsaved edits on
+            either tab are applied together.
+          </div>
+        </v-card-text>
+      </v-card>
+
+      <template v-if="doc && schema">
+        <v-card
+          v-for="group in settingsGroupList"
+          :key="group.key"
+          class="ma-2"
+        >
+          <v-card-title class="text-subtitle-1">{{ group.title }}</v-card-title>
+          <v-card-subtitle v-if="group.subtitle">{{
+            group.subtitle
+          }}</v-card-subtitle>
+          <v-card-text>
+            <v-row dense>
+              <v-col v-if="group.defaultAction" cols="12" md="6">
+                <v-switch
+                  :model-value="isDefaultDeny(doc)"
+                  :readonly="readonly"
+                  color="primary"
+                  density="compact"
+                  label="Default deny: refuse packets no rule allows"
+                  :hint="
+                    isDefaultDeny(doc)
+                      ? 'Recommended. A packet no rule fires on is denied (stage DEFAULT)'
+                      : 'Default ALLOW: a packet no rule fires on goes through to COSMOS'
+                  "
+                  persistent-hint
+                  @update:model-value="
+                    doc.default_action = defaultActionFor($event)
+                  "
+                />
+              </v-col>
+              <v-col
+                v-for="[key, spec] in group.settings"
+                :key="key"
+                cols="12"
+                md="6"
+              >
+                <schema-field
+                  :spec="spec"
+                  :model-value="settingValue(doc, schema, key)"
+                  :label="spec.title || key"
+                  :readonly="readonly"
+                  @update:model-value="setSetting(doc, schema, key, $event)"
+                />
+              </v-col>
+            </v-row>
+          </v-card-text>
+        </v-card>
+
+        <v-alert v-if="errors.length" type="error" variant="tonal" class="ma-2">
+          <div class="font-weight-bold">
+            The firewall would refuse this file (rules or settings):
+          </div>
+          <div v-for="error in errors" :key="error">{{ error }}</div>
+        </v-alert>
+        <v-alert
+          v-if="warningList.length"
+          type="warning"
+          variant="tonal"
+          class="ma-2"
+        >
+          <div v-for="warning in warningList" :key="warning">
+            {{ warning }}
+          </div>
+        </v-alert>
+
+        <v-card v-if="!readonly" class="ma-2">
+          <v-card-actions>
+            <v-spacer />
+            <v-btn variant="text" :disabled="!dirty" @click="discard"
+              >Discard changes</v-btn
+            >
+            <v-btn
+              color="primary"
+              variant="flat"
+              :disabled="!canApply || errors.length > 0"
+              @click="review"
+            >
+              Review and apply
+            </v-btn>
+          </v-card-actions>
+        </v-card>
+      </template>
+
+      <!-- What protects the firewall itself. Read-only on purpose: rules
+           signing is a deployment setting (plugin variable rules_signing,
+           decisions C16, C17, C19), not a day-to-day one -->
+      <v-card v-if="state" class="ma-2">
+        <v-card-title class="d-flex align-center">
+          Security settings
+          <v-chip
+            v-if="securityAttention"
+            size="small"
+            color="error"
+            class="ml-2"
+            >needs attention</v-chip
+          >
+          <v-spacer />
+          <span class="text-caption"
+            >Read-only. Rules signing is set when the plugin is installed.</span
+          >
+        </v-card-title>
+        <v-card-text>
+          <v-table density="compact">
+            <tbody>
+              <tr v-for="row in securityRowList" :key="row.label">
+                <th class="text-no-wrap">{{ row.label }}</th>
+                <td class="text-no-wrap">
+                  <v-chip size="x-small" :color="statusColor(row.status)">{{
+                    row.value
+                  }}</v-chip>
+                </td>
+                <td class="text-caption">{{ row.help }}</td>
+              </tr>
+            </tbody>
+          </v-table>
+          <div v-if="state.rules_signing?.mode === 'off'" class="mt-2">
+            <v-alert type="warning" variant="tonal" density="compact">
+              Rules signing is off. To turn it on an admin upgrades the plugin
+              with the variable <code>rules_signing</code> set to
+              <code>auto</code> (Admin Console → Plugins; no other setup), or to
+              <code>manual</code> with the key in the COSMOS secret
+              <code>{{ signing.key_env }}</code
+              >, or to <code>vault</code>, <code>aws-kms</code> or
+              <code>gcp-kms</code> for an external key service, and then applies
+              the rules once on this page.
+            </v-alert>
+          </div>
+        </v-card-text>
+      </v-card>
+    </div>
+
     <rule-editor
       v-if="schema"
       v-model="editor.open"
@@ -691,6 +817,12 @@ import { quarantineFocus } from '../../widgets/recentRejections.js'
 import RuleEditor from './RuleEditor.vue'
 import SchemaField from './SchemaField.vue'
 import { reasonProblem } from './adminRequest.js'
+import { securityNeedsAttention, securityRows } from './security.js'
+import {
+  defaultActionFor,
+  isDefaultDeny,
+  settingsGroups,
+} from './settingsLayout.js'
 import {
   clone,
   compactDiff,
@@ -851,6 +983,15 @@ export default {
         }
       )
     },
+    settingsGroupList() {
+      return settingsGroups(this.schema?.settings)
+    },
+    securityRowList() {
+      return securityRows(this.state)
+    },
+    securityAttention() {
+      return securityNeedsAttention(this.state)
+    },
     errors() {
       return this.doc && this.schema ? validate(this.doc, this.schema) : []
     },
@@ -895,6 +1036,11 @@ export default {
     await this.load()
   },
   methods: {
+    isDefaultDeny,
+    defaultActionFor,
+    statusColor(status) {
+      return { ok: 'success', warn: 'warning', error: 'error' }[status]
+    },
     // A link from the FIREWALLREJECTIONS widget: open that entry's interface on
     // the Quarantine tab (the review service still decides who may see it)
     applyFocus() {

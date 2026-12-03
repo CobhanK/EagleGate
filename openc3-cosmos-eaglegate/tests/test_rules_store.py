@@ -109,6 +109,7 @@ def test_protocol_reads_through_the_real_store(bucket, valkey):
 
 def test_signed_apply_and_restart_through_the_real_store(bucket, valkey, monkeypatch):
     """The signature travels as S3 metadata on rules_active.json itself."""
+    monkeypatch.setenv("EAGLEGATE_RULES_SIGNING", "on")
     monkeypatch.setenv("EAGLEGATE_RULES_KEY", "33" * 32)
     proto = EaglegateFirewallProtocol("1024", "EAGLEGATE/rules/firewall_rules.json", "DEFAULT")
     v2 = json.dumps({"version": 2, "default_action": "DENY", "rules": []})

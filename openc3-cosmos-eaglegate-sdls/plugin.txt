@@ -21,6 +21,25 @@ VARIABLE fw_max_length 1024
 # Targets whose packets arrive inside the frames, space separated (e.g. the
 # mission's or NOS3's targets). UNKNOWN maps nothing.
 VARIABLE packet_targets UNKNOWN
+# Rules signing: auto (default), manual, vault, aws-kms, gcp-kms or off. Same meaning
+# and variables as in the core plugin (decisions C19, C20); manual needs the COSMOS secret EAGLEGATE_RULES_KEY before the
+# interface starts. The link section is signed with the rules.
+VARIABLE rules_signing auto
+# External key service settings (rules_signing vault, aws-kms or gcp-kms; decision C20).
+# "unset" = not used.
+#   rules_kms_key:     vault: the Transit key name; aws-kms: the HMAC key's ARN, id or
+#                      alias/...; gcp-kms: the cryptoKeyVersion name
+#                      (projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N)
+#   rules_vault_addr:  vault: https://vault.example:8200 (token: COSMOS secret EAGLEGATE_VAULT_TOKEN)
+#   rules_vault_mount: vault: the Transit mount path
+#   rules_vault_namespace: vault: Vault Enterprise / OpenBao namespace
+#   rules_aws_region:  aws-kms: e.g. us-gov-west-1 (credentials: the container's IAM role, or
+#                      the AWS_* secrets below)
+VARIABLE rules_kms_key unset
+VARIABLE rules_vault_addr unset
+VARIABLE rules_vault_mount transit
+VARIABLE rules_vault_namespace unset
+VARIABLE rules_aws_region unset
 
 TARGET EAGLEGATE_SDLS <%= sdls_target_name %>
 
@@ -36,8 +55,29 @@ INTERFACE <%= sdls_target_name %>_INT openc3/interfaces/udp_interface.py <%= fra
   # Frames in, packets out: the SDLS frame protocol must come FIRST
   PROTOCOL READ eaglegate_sdls_frame_protocol.py <%= mode %> <%= sdls_target_name %>
   PROTOCOL READ eaglegate_firewall_protocol.py <%= fw_max_length %> <%= sdls_target_name %>/rules/firewall_rules.json
-  # Sign the applied rules (and with them the link section); see the core plugin's plugin.txt
-  # SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY
+  # Rules signing (see the rules_signing variable above)
+  ENV EAGLEGATE_RULES_SIGNING <%= rules_signing %>
+<% signing_mode = rules_signing.strip.downcase %>
+<% if ['manual', 'on'].include?(signing_mode) %>
+  SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY
+<% end %>
+<% if ['vault', 'aws-kms', 'gcp-kms'].include?(signing_mode) %>
+  ENV EAGLEGATE_RULES_KMS_KEY <%= rules_kms_key %>
+<% end %>
+<% if signing_mode == 'vault' %>
+  ENV EAGLEGATE_VAULT_ADDR <%= rules_vault_addr %>
+  ENV EAGLEGATE_VAULT_MOUNT <%= rules_vault_mount %>
+  ENV EAGLEGATE_VAULT_NAMESPACE <%= rules_vault_namespace %>
+  SECRET ENV EAGLEGATE_VAULT_TOKEN EAGLEGATE_VAULT_TOKEN
+  # A private CA for Vault's TLS certificate: put the PEM in a COSMOS secret, then uncomment
+  # SECRET ENV EAGLEGATE_VAULT_CACERT EAGLEGATE_VAULT_CACERT
+<% end %>
+<% if signing_mode == 'aws-kms' %>
+  ENV EAGLEGATE_AWS_REGION <%= rules_aws_region %>
+  # Without an IAM role on the COSMOS host or task: create these COSMOS secrets, then uncomment
+  # SECRET ENV AWS_ACCESS_KEY_ID AWS_ACCESS_KEY_ID
+  # SECRET ENV AWS_SECRET_ACCESS_KEY AWS_SECRET_ACCESS_KEY
+<% end %>
   # CryptoLib sidecar (link.crypto.backend "sidecar"): the channel key shared with the
   # eaglegate-sdls-sidecar container (hex, 32+ bytes; ./eagle.sh sidecar-key). Create the
   # COSMOS secret EAGLEGATE_SIDECAR_KEY first (Admin Console > Secrets), then uncomment:

@@ -6,7 +6,7 @@ Third-party dependencies of both plugins, with the versions in use. Update this 
 
 **Policy:** add a package only when writing the code ourselves would be clearly worse. Every package, including its transitive dependencies, adds supply chain attack surface. Prefer the standard library, the browser, and what COSMOS already provides.
 
-Last updated: 2026-11-15
+Last updated: 2026-12-03
 
 ## openc3-cosmos-eaglegate (core plugin)
 
@@ -16,7 +16,7 @@ Last updated: 2026-11-15
 |---|---|---|
 | openc3 | 7.4.1 (pinned in requirements.txt) | COSMOS Python API: protocols, Store, Bucket, Logger. Provided by the COSMOS containers |
 
-The firewall itself uses only the Python standard library.
+The firewall itself uses only the Python standard library, with one exception: rules signing with `rules_signing` = `aws-kms` (decision C20) calls AWS KMS through **boto3**, which COSMOS's `openc3` package already depends on (`boto3>=1.36.13,<2.0.0` in openc3 7.4.1), so it adds no package. The `vault` and `gcp-kms` modes use `urllib` and `ssl` from the standard library; `auto` and `manual` use `hmac`, `hashlib` and `secrets`.
 
 The quarantine review microservice (`microservices/EAGLEGATE_QUARANTINE/`, added 2026-11-16) adds no packages either:
 - its HTTP server is `http.server`, and it asks COSMOS through `urllib.request`;

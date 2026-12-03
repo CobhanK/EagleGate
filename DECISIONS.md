@@ -141,7 +141,7 @@ Each entry covers:
     - the baseline doesn't learn while the state is raised, and the ceiling always applies (against baseline poisoning);
     - hysteresis: the state rises at once and falls after `spike_clear_windows` calm windows;
     - new rules restart the baseline at the strict floor, and the reason mentions the change for 30 windows.
-  - Every threshold is an admin setting in the rules file's `settings` (`spike_*`), with a default, on the Rules tab (principle P1).
+  - Every threshold is an admin setting in the rules file's `settings` (`spike_*`), with a default, on the page's Settings tab (principle P1; C18).
   - A daemon ticker thread closes windows and publishes once a second, so a spike can clear while the link is silent. It shares a lock with the read thread for publishing.
 - **Instead of:**
   - a separate alerting service or email sender: new code and dependencies, which P2 says to avoid;
@@ -206,6 +206,66 @@ Each entry covers:
   - Admins only, decided by the COSMOS server (C5).
 - **Why:** after C12–C14 the audit stream holds rule changes, releases, reviews, exports, spikes and key reloads. The page showed only the last 20 admin actions, kept in memory and lost on restart.
 
+### C16. Rules signing is on by default, and is a deployment setting (2026-12-01; default reversed by C17)
+- **Decision:**
+  - Signing is on unless the plugin variable `rules_signing` is `off` (default `on`, in both plugins). `plugin.txt` passes it as `ENV EAGLEGATE_RULES_SIGNING`, and exposes the secret `EAGLEGATE_RULES_KEY` only when it isn't `off`.
+  - With signing on and no usable key, the firewall **fails closed**: it loads and applies nothing, and says why (`rules_signing.error`, the page, `rules_error`). A value other than `on` or `off` also fails closed.
+  - The EagleGate page **shows** signing in a read-only **Security settings** card (on the Settings tab since C18) (mode, key present, running rules signed, plus enforcement, untrust behaviour, spike warning and retention). It has **no control to change it**, and the rules file has no setting for it (the strict parser refuses one).
+- **Why:**
+  - Safe by default: a rules file changed directly in the bucket is refused without anyone having to remember to turn signing on.
+  - Turning it off is a deployment decision made by whoever installs the plugin in the Admin Console, not something an operator or a rules change can do during the day.
+  - Admins can see the state at a glance, which was the missing "deployment health" piece.
+- **Instead of:**
+  - A toggle on the page: anyone able to apply rules could switch the protection off.
+  - A setting in the rules file: the file is the thing being protected.
+  - Silent fallback to unsigned rules when the key is missing: that is exactly the downgrade signing exists to stop.
+- **Consequences:**
+  - **First install:** create the secret `EAGLEGATE_RULES_KEY` (`openssl rand -hex 32`) before the interface starts, then apply the rules once from the page. Until then the firewall denies everything. Labs that don't want this set `rules_signing` to `off`.
+  - Changing the mode means upgrading the plugin (the variable is read at interface start). A key set while the mode is `off` is ignored.
+  - Not yet run in a live COSMOS: how COSMOS treats a `SECRET ENV` whose secret doesn't exist yet is unverified. The firewall reports a missing key either way.
+
+### C17. Rules signing is off by default again (2026-12-02; reverses C16's default; superseded by C19)
+- **Decision:** the plugin variable `rules_signing` defaults to `off` in both plugins, and an unset `EAGLEGATE_RULES_SIGNING` also means off. Everything else from C16 stays: signing is a deployment setting (only the plugin variable changes it, not the page or the rules file); with `on` and no usable key it fails closed; the read-only **Security settings** card shows the state and, when off, how to turn it on.
+- **Why:** on by default made a fresh install deny everything until an admin had created a secret and applied the rules, which got in the way of first installs and labs. Turning it on stays a deliberate step for deployments that need it.
+- **Consequences:** R5 gap 5 ("signing is off by default") is open again. The Security settings card shows signing as a yellow warning while it is off, so the choice stays visible.
+
+### C18. Settings get their own tab on the EagleGate page (2026-12-02)
+- **Decision:** the page has a **Settings** tab next to **Rules**. It holds the default deny switch (the file's `default_action`), enforcement, the first-packet rule (`untrust_on_first_packet_reject`), the spike warning and retention, grouped into cards, plus the read-only Security settings card. The Rules tab keeps the rules list, description and extension sections (e.g. SDLS `link`).
+- **Only the front end changed.** Settings are still stored in the same rules file and applied through the same review, change reason, upload and `RELOAD_RULES`, so each change is versioned, signed when signing is on, and written to the audit log (`changes.default_action`, `changes.settings`). Both tabs edit the same draft: unsaved edits on either tab are applied together, and both show the same "unsaved changes" state and errors.
+- **Why:** better usability. Rules and the few switches that govern the whole firewall were mixed in one long card.
+- **Instead of:** a separate settings file or command: it would need its own apply, signing and audit path, and could get out of step with the rules.
+- **Groups** come from `src/tools/eaglegate/settingsLayout.js`. A setting it doesn't know goes to "Other settings", so nothing is hidden.
+
+### C19. Rules signing modes: auto (default), manual, off (2026-12-03; replaces C17's default)
+- **Decision:** the plugin variable `rules_signing` takes `auto` (default, also when unset), `manual` or `off`. `on`, the C16/C17 name, means `manual`.
+  - **auto:** the firewall generates a random 32-byte key (Python `secrets`) the first time it needs one and keeps it in the Valkey hash `{scope}__EAGLEGATE__RULES_SIGNING__{target}` (created with HSETNX, so processes starting together share one key). On that first use (**bootstrap**) it loads the active rules without a signature check (or the plugin original when there are none), signs and saves them, marks the key `bootstrapped`, and writes a `SIGNING_BOOTSTRAP` audit entry. After that, unsigned or wrongly signed files are refused as in manual mode. Valkey unavailable: fail closed, with the reason shown.
+  - **manual:** the key comes from outside EagleGate, in the COSMOS secret `EAGLEGATE_RULES_KEY` (exposed only in this mode). This is where an external key management system supplies the key today.
+  - **off:** no signing.
+  - Unchanged from C16: a deployment setting, read-only on the page, not settable in the rules file; HMAC-SHA256 over a domain label, the bucket key and the file.
+- **Why:**
+  - The project owner asked for signing that needs no user input, running by default, plus a manual mode for more robust external key management (2026-12-03).
+  - C16's manual-only default made a fresh install deny everything until a secret existed. Live testing hit exactly that: COSMOS keeps a plugin variable's previous value on upgrade, so an install made with `on` stayed `on` after C17.
+  - Valkey and the bucket have separate credentials in COSMOS, so a key in Valkey still catches a change made with the bucket's credentials.
+- **Instead of:**
+  - Key in the bucket next to the rules: the same attacker would read it.
+  - Key on the operator container's filesystem: lost whenever the container is recreated, which would bootstrap again on every upgrade.
+- **Consequences and limits:**
+  - auto does not protect against anyone who can read Valkey, or root on the host. Use manual with a key kept outside COSMOS for that.
+  - Each bootstrap trusts whatever rules the bucket holds at that moment, once. It is visible in the audit log and the Security settings card (key creation time).
+  - Losing the Valkey hash (Valkey wiped) causes a new bootstrap; deleting it is also how to rotate an auto key.
+- **Open (then):** direct integration with an external key management system; built as C20.
+
+### C20. External key services for rules signing: Vault/OpenBao Transit, AWS KMS, Google Cloud KMS (2026-12-03)
+- **Decision:** three more `rules_signing` modes, in which an external service computes and checks the HMAC-SHA256, so the key never enters COSMOS (`lib/eaglegate_rules_kms.py`):
+  - `vault`: HashiCorp Vault or OpenBao, Transit engine (`hmac` and `verify` with `sha2-256`). HTTPS with the standard library; token in the COSMOS secret `EAGLEGATE_VAULT_TOKEN`; optional namespace and private CA. `http://` only with an explicit lab switch.
+  - `aws-kms`: an AWS KMS HMAC key (`HMAC_256`), `GenerateMac`/`VerifyMac` with `HMAC_SHA_256`, through `boto3` (already a dependency of COSMOS's `openc3` package; no new package). Credentials from boto3's chain (IAM role, or `AWS_*` secrets).
+  - `gcp-kms`: a Google Cloud KMS MAC key (`HMAC_SHA256`), `macSign`/`macVerify` over REST with the standard library; access token from the GCP metadata server (VM, GKE workload identity) or `EAGLEGATE_GCP_ACCESS_TOKEN`. Only versions of the configured key are accepted from a stored signature.
+- **What is MACed (project owner's choice, 2026-12-03):** `"eaglegate-rules-active-kms-v1" \0 bucket key path \0 SHA-256(file)`, not the whole file, because AWS `GenerateMac` takes at most 4096 bytes. One format for all three services. It relies on SHA-256's collision resistance, as signatures do. The domain label differs from the local modes', so signatures never cross between schemes; stored signatures carry a service prefix (`vault:v<N>:`, `aws-kms:`, `gcp-kms:<version>:`) and a foreign one is refused without calling the service.
+- **When the service is unreachable (project owner's choice): fail closed.** While running, the firewall keeps the rules it already verified (an unchanged file and signature are not re-checked on reconnect, so a reconnect loop doesn't call the service every 10 s) and refuses new applies; on a fresh start it denies everything until the service answers, with the reason shown.
+- **Setup is like manual:** set the variables, then apply the rules once from the page to create the first signed file.
+- **Why these three:** the project owner asked for options #1 (Vault/OpenBao) and #2 (cloud KMS) of the 2026-12-03 assessment. Vault/OpenBao suits on-premises and air-gapped ground systems; AWS (incl. GovCloud) and GCP suit cloud-hosted ground systems. Azure Key Vault has no HMAC operation in its standard tier, and PKCS#11 HSMs would need vendor libraries in the COSMOS container (left for later).
+- **Limits:** EagleGate doesn't renew Vault tokens (use a long-lived or externally renewed periodic token with a policy limited to `hmac` and `verify` on one key); not tested against real services yet (stand-ins in the tests).
+
 ## Rules editor
 
 ### R1. Supports Core and Enterprise (2026-10-17)
@@ -226,8 +286,8 @@ Each entry covers:
   - The pending file is never loaded at startup.
 - **Why:** an admin always reviews the exact bytes that become active, and a concurrent edit can't slip in.
 
-### R4. Optional HMAC signing of applied rules (2026-10-17)
-- **Decision:** with `EAGLEGATE_RULES_KEY` set, only a signed active file loads, and a lower version is refused on reconnect. Signing is off by default.
+### R4. HMAC signing of applied rules (2026-10-17; see C16, C17, C19, C20)
+- **Decision:** with signing on, only a signed active file loads, and a lower version is refused on reconnect. Originally off unless `EAGLEGATE_RULES_KEY` was set; C16 made it on by default and a deployment setting (plugin variable `rules_signing`); C17 set the default back to off; **C19 made `auto` (a key EagleGate keeps in Valkey) the default, with `manual` and `off`**.
 - **Why:** it detects someone changing the rules directly in the bucket.
 
 ### R5. Known gaps, left for later (2026-10-17)
@@ -235,8 +295,9 @@ Each entry covers:
 2. A rollback while COSMOS is stopped isn't detected.
 3. History copies are unsigned.
 4. There is no "who applied this".
-5. Signing is off by default.
-6. The signing key lives in the interface's environment.
+5. ~~Signing is off by default.~~ C19: auto signing by default, with no setup.
+6. The signing key lives in the interface's environment (manual mode).
+7. The auto signing key lives in Valkey (C19), so Valkey readers can forge; use an external key service (C20) for that threat.
 
 ## SDLS: phase 1, frame checks without keys
 

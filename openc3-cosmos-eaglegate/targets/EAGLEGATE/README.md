@@ -103,7 +103,7 @@ Text the spacecraft sends ends up in CSV exports, terminals, logs, scripts and d
 
 **First-packet rule.** If the first packet of a connection is rejected, the connection is treated as untrusted. Everything after it is discarded until the interface reconnects, or until an admin restores trust. The first 4 KB is kept as evidence. A rejection after an allowed first packet only affects that one packet.
 
-- **Turning it off:** set `"settings": {"untrust_on_first_packet_reject": false}` in the rules file. The rules page shows it as a switch. Turn it off behind an extension that already checks the sender (such as the SDLS frame layer), where one unexpected APID would otherwise cut the whole link.
+- **Turning it off:** set `"settings": {"untrust_on_first_packet_reject": false}` in the rules file. The Settings tab of the EagleGate page shows it as a switch (Connection trust). Turn it off behind an extension that already checks the sender (such as the SDLS frame layer), where one unexpected APID would otherwise cut the whole link.
 - **Restore trust:** an admin presses **Restore trust…** on the rules page and gives a reason. The connection keeps its socket and the firewall judges each packet again. This matters for senders that never reconnect on their own, such as the NOS3 radio simulator. How it stays admin-only:
   1. The page writes `requests/restore_trust.json` to the admin-only bucket path.
   2. It sends `RESTORE_TRUST <sha256 of that file>`.
@@ -141,37 +141,65 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 **The tool page** (Tools menu → EagleGate Firewall) shows the running version, source, hit counts and errors. It edits rules through forms generated from `public/eaglegate_rules_schema.json`, warns about check rules placed below an ALLOW for the same packets, deny-all and default-allow, and raises `version` automatically. It shows a diff before applying and can restore any history version (through the same apply). Its validation only gives early feedback; the Python parser decides.
 
-**Signing (optional, recommended).** With a key in `EAGLEGATE_RULES_KEY` (`lib/eaglegate_rules_signing.py`; setup is in `plugin.txt`):
-- The firewall stores an HMAC-SHA256 of every rule set it activates, as metadata on `rules_active.json` itself, so the file and its signature always change together.
+**Rules and Settings tabs (decision C18).** The **Rules** tab holds the rules list, the description and extension sections (such as SDLS `link`). The **Settings** tab holds the file's `default_action` (as a *default deny* switch) and `settings` (enforcement, the first-packet rule, spike warning, retention), grouped into cards (`src/tools/eaglegate/settingsLayout.js`), plus the read-only Security settings card. Both tabs edit the same draft of the same rules file, and either tab's **Review and apply** applies both through the same `RELOAD_RULES`, so a settings change is versioned, signed and audited exactly like a rule change (`changes.default_action`, `changes.settings` in the audit entry).
+
+**Signing (auto by default; decisions C19, C20).** The firewall signs every rule set it activates and loads only a correctly signed one (`lib/eaglegate_rules_signing.py`):
+- It stores an HMAC-SHA256 of every rule set it activates, as metadata on `rules_active.json` itself, so the file and its signature always change together. The MAC covers a fixed domain label, the bucket key path and the file bytes, so a signature can't be moved to another file or reused for anything else.
 - It only loads a correctly signed active file. A file edited directly in the bucket, signed with another key, carrying a signature made for a different key, or missing its signature is refused: the firewall keeps the running rules, or denies everything on a fresh start. It never falls back to the unsigned plugin original.
-- After enabling signing, apply the rules once from the page; until then the firewall denies everything.
-- The tool page shows whether signing is on and whether the running rules are signed.
+- With signing enabled and **no usable key**, it fails closed: nothing loads and nothing can be applied, and the reason is shown (`rules_signing.error`, the page, `rules_error`).
+- **It is a deployment setting, not a day-to-day one.** The plugin variable `rules_signing` (`auto` default, `manual`, `vault`, `aws-kms`, `gcp-kms` or `off`) becomes `EAGLEGATE_RULES_SIGNING` for the interface. The tool page only **shows** it, read-only, in the **Security settings** card on the Settings tab; the rules file has no setting for it. The mode is read at interface start, so changing it means upgrading the plugin. **COSMOS keeps a variable's value from the previous install on upgrade**: check it in the upgrade dialog. (`on`, the name used before, means `manual`.)
 
-**Signing: how to use it.**
+| Mode | Key | Setup | Detects | Does not protect against |
+|---|---|---|---|---|
+| `auto` (default) | 32 random bytes (Python `secrets`), generated by the firewall on first use, kept in the Valkey hash `{scope}__EAGLEGATE__RULES_SIGNING__{target}` | None | Rules changed with the bucket's credentials | Anyone who can read Valkey, or root on the host. If Valkey loses the key, the next start bootstraps again |
+| `manual` | COSMOS secret `EAGLEGATE_RULES_KEY` (hex, at least 32 bytes), supplied by an admin or your key management | Create the secret, then apply once | Same, plus Valkey readers when the secret lives outside Valkey (e.g. COSMOS Enterprise with an external secrets store) | Whoever holds the key |
+| `vault` | A Vault/OpenBao Transit key; Vault computes the HMAC | Variables + secret `EAGLEGATE_VAULT_TOKEN`, then apply once | Bucket edits, and Valkey or host readers (the key is never in COSMOS) | Whoever can use the Vault token (it can only MAC with that key if its policy is right) |
+| `aws-kms` | An AWS KMS HMAC key; KMS computes the HMAC | Variables + IAM role (or `AWS_*` secrets), then apply once | Same as vault | Whoever has the IAM permissions |
+| `gcp-kms` | A Google Cloud KMS MAC key version; KMS computes the HMAC | Variables + the VM's service account, then apply once | Same as vault | Whoever has the IAM permissions |
+| `off` | none | none | nothing | Bucket edits go undetected |
 
-*Turn it on (once per installation):*
-1. Generate a key: `openssl rand -hex 32` (64 hex characters; the firewall requires at least 32 bytes).
+*Auto: what happens on first start (bootstrap).* There is no key yet, so the firewall creates one (HSETNX, so two processes starting together share one key), then loads `rules_active.json` without a signature check (or the plugin original when there is none), signs it, saves it, and marks the key `bootstrapped`. The audit log gets a `SIGNING_BOOTSTRAP` entry with the version and sha256 it trusted. From then on, an unsigned or wrongly signed file is refused. Upgrading from `off` keeps the rules already applied. If Valkey is unavailable, the firewall denies everything and says why.
+
+*Manual: turn it on (once per installation):*
+1. Generate a key: `openssl rand -hex 32` (64 hex characters; the firewall requires at least 32 bytes), or have your key management produce one.
 2. In COSMOS go to **Admin → Secrets** and create a secret named `EAGLEGATE_RULES_KEY` with that value. Keep a copy in your team's password manager: it is not shown again, and losing it means re-applying the rules under a new key.
-3. In `plugin.txt` uncomment `SECRET ENV EAGLEGATE_RULES_KEY EAGLEGATE_RULES_KEY`, rebuild and reinstall the plugin.
-4. Open **EagleGate Firewall**. The page shows the firewall is denying everything because it has no signed rules. Review the rules and click **Review and apply** (it works without edits in this state). The sha256 then shows a green **signed** chip.
+3. Install or upgrade the plugin with the variable `rules_signing` set to `manual` (the secret must exist before the interface starts; if you create it afterwards, restart the interface).
+4. Open **EagleGate Firewall**. The Security settings card and the banner show that the firewall is denying everything because it has no signed rules. Review the rules and click **Review and apply** (it works without edits in this state). The sha256 then shows a green **signed** chip.
 
-*Day to day:* nothing changes. Edit and apply as usual and every applied version is signed automatically.
+*External key services (vault, aws-kms, gcp-kms; decision C20):* the service computes and checks HMAC-SHA256 over `"eaglegate-rules-active-kms-v1" \0 bucket key \0 SHA-256(file)` (a digest, because AWS takes at most 4096 bytes), so EagleGate never holds the key. The signature is stored with a service prefix (`vault:v1:…`, `aws-kms:…`, `gcp-kms:<version>:…`). An unchanged file and signature are checked once, not on every reconnect. **If the service is unreachable the firewall fails closed:** it keeps the rules it already verified and refuses new applies; on a fresh start it denies everything until the service answers. Set up one of:
+
+- **Vault / OpenBao (Transit):**
+  1. `vault secrets enable transit` and `vault write -f transit/keys/eaglegate-rules type=hmac key_size=32`.
+  2. A policy allowing only `update` on `transit/hmac/eaglegate-rules/*` and `transit/verify/eaglegate-rules/*`, and a token with it (long-lived, or a periodic token renewed outside EagleGate: EagleGate doesn't renew tokens).
+  3. COSMOS secret `EAGLEGATE_VAULT_TOKEN` = the token; for a private CA, also a secret `EAGLEGATE_VAULT_CACERT` with the PEM (and uncomment its line in `plugin.txt`).
+  4. Upgrade the plugin with `rules_signing` = `vault`, `rules_kms_key` = `eaglegate-rules`, `rules_vault_addr` = `https://…:8200`, and `rules_vault_mount` / `rules_vault_namespace` if not the defaults. Apply the rules once.
+- **AWS KMS:**
+  1. `aws kms create-key --key-spec HMAC_256 --key-usage GENERATE_VERIFY_MAC` (optionally an alias).
+  2. Allow `kms:GenerateMac` and `kms:VerifyMac` on that key for the COSMOS host's or task's IAM role (or create `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` COSMOS secrets and uncomment their lines in `plugin.txt`).
+  3. Upgrade the plugin with `rules_signing` = `aws-kms`, `rules_kms_key` = the key ARN or `alias/…`, `rules_aws_region`. Apply the rules once.
+- **Google Cloud KMS:**
+  1. `gcloud kms keys create eaglegate-rules --keyring=… --location=… --purpose=mac --default-algorithm=hmac-sha256`.
+  2. Give the COSMOS VM's (or GKE workload's) service account permission to sign and verify with it (`roles/cloudkms.signerVerifier` on the key).
+  3. Upgrade the plugin with `rules_signing` = `gcp-kms`, `rules_kms_key` = the key **version** (`projects/…/cryptoKeys/eaglegate-rules/cryptoKeyVersions/1`). Apply the rules once. Signatures name the version that made them, so after rotating, re-apply to sign with the new version; older versions of the same key still verify.
+
+*Day to day:* nothing changes in any mode. Edit and apply as usual and every applied version is signed automatically.
 
 *Rotate the key:*
-1. Replace the value of the `EAGLEGATE_RULES_KEY` secret and restart the interface (Admin → Interfaces, or reinstall the plugin) so it picks up the new key.
-2. The old `rules_active.json` now fails its check, so the firewall denies everything on a fresh start. Apply the rules again from the page, which signs them with the new key. Do this right after the restart to keep the gap short.
+- Manual: replace the value of the `EAGLEGATE_RULES_KEY` secret and restart the interface. The old `rules_active.json` now fails its check, so the firewall denies everything on a fresh start; apply the rules again from the page right after the restart.
+- Auto: delete the Valkey hash `{scope}__EAGLEGATE__RULES_SIGNING__{target}` and restart the interface. It bootstraps again, trusting the current active file once (check it first).
+- Key services: rotate in the service (Vault keeps old key versions for verify; GCP verifies older versions of the same key; for AWS create a new key and change `rules_kms_key`), then apply the rules again.
 
-*Turn it off:* comment out the `SECRET ENV` line and reinstall. The firewall goes back to loading `rules_active.json` unsigned. Applying again clears the old signature.
+*Turn it off:* upgrade or reinstall the plugin with `rules_signing` set to `off`. The firewall goes back to loading `rules_active.json` unsigned and the Security settings card shows a warning. The SDLS plugin has the same variable for its interface.
 
 *When the page says a file "failed its signature check":* the active file was changed outside EagleGate, or the key changed. Don't trust it. Look at the stored rules (the page shows a warning and the diff), load a known good version from **History** if in doubt, and apply. Also check who has access to the COSMOS bucket credentials.
 
-*When the page says rules signing is misconfigured:* the key isn't valid hex or is shorter than 32 bytes. Fix the secret and restart the interface; nothing loads or applies until then.
+*When the page says signing cannot work:* manual: no key is configured, or it isn't valid hex or is shorter than 32 bytes; fix the secret and restart the interface. Auto: Valkey could not be reached or holds a damaged key. Key services: a variable or secret is missing or wrong (the message names it), or the service is unreachable or refuses (HTTP status or AWS error shown). Nothing new loads or applies until then.
 
-*Checking it from a script:* `interface_details("EAGLEGATE_INT")` has `rules_signing` with `enabled`, `key_env`, `error` and `running_signed` (never the key).
+*Checking it from a script:* `interface_details("EAGLEGATE_INT")` has `rules_signing` with `enabled`, `mode` (`auto`, `manual`, `vault`, `aws-kms`, `gcp-kms`, `off` or `invalid`), `key_source` (`valkey`, `secret`, `vault`, `aws-kms` or `gcp-kms`), `key_env`, `key_configured`, `key_created_at`, `bootstrapped`, `kms_key` (which service key, never a secret), `error` and `running_signed` (never the key).
 
 **Recovery.**
-- Signing off: to go back to the plugin's original rules, delete `rules_active.json` (Bucket Explorer, as an admin) and reconnect the interface.
-- Signing on: open the tool page and apply rules. Load a version from History, or the plugin original, which the page shows when the firewall runs nothing. Applying is allowed even without edits while the firewall is denying everything.
+- Signing off (the plugin variable `rules_signing` is `off`): to go back to the plugin's original rules, delete `rules_active.json` (Bucket Explorer, as an admin) and reconnect the interface.
+- Signing enabled (auto or manual): open the tool page and apply rules. Load a version from History, or the plugin original, which the page shows when the firewall runs nothing. Applying is allowed even without edits while the firewall is denying everything.
 - After a plugin upgrade, new defaults in `rules/firewall_rules.json` are **not** used while `rules_active.json` exists; apply them from the page if you want them.
 
 **Security controls for rule changes:**
@@ -186,7 +214,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 | 6 | Last-known-good: a refused file never replaces the running rules | Losing filtering because of a bad edit |
 | 7 | Fail closed: no trustworthy rules means deny everything | Running without a firewall |
 | 8 | `base_sha256` / `pending_sha256` checks on apply | One admin silently overwriting another's change |
-| 9 | HMAC signature on `rules_active.json` (when enabled), bound to its bucket key | Direct bucket edits, swapped files, wrong keys |
+| 9 | HMAC signature on `rules_active.json` (auto by default, C19), bound to its bucket key | Direct bucket edits, swapped files, wrong keys |
 | 10 | Rollback check on reconnect (signing on) | Putting back an older signed copy while the firewall runs |
 | 11 | Keys only in COSMOS secrets/env, never in rule files, details, logs or the page | Leaking the signing or authenticity keys |
 | 12 | Unchanged rules keep sequence/rate state | Resetting replay protection by re-applying or reconnecting |
@@ -198,8 +226,9 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 **Known limits:**
 - **COSMOS Core has no admin role:** anyone with the COSMOS password can change the rules.
-- **Signing off:** direct bucket access can change the rules undetected.
-- **Signing on:** an older signed copy put back *while the firewall is stopped* is accepted at the next start. The firewall has nothing to compare against after a restart.
+- **Signing off (`rules_signing` = `off`):** direct bucket access can change the rules undetected.
+- **Signing enabled:** an older signed copy put back *while the firewall is stopped* is accepted at the next start. The firewall has nothing to compare against after a restart.
+- **Auto signing:** the key is in Valkey, so anyone who can read Valkey (or root on the host) can forge signatures. Each bootstrap trusts the bucket's rules once (recorded as `SIGNING_BOOTSTRAP`).
 - **History copies are not signed.** A restore always goes through review and apply, so check the diff.
 - **EagleGate cannot see who applied a change.** Use the COSMOS logs (control 15).
 
@@ -257,7 +286,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
   - `FIREWALL_STATUS SPIKE_STATE` uses STATE colours, so COSMOS's limits system raises the notification or alert. It also shows the state in the Limits Monitor and on screens, and records limits events.
   - The firewall adds one notification with the reason (for example "42 rejections in 10 s, normal 0.5; …; mostly auth-hk (40)") and an audit-stream `SPIKE` entry.
   - The figures are in `REJECT_RATE` and `REJECT_BASELINE` (per minute), `SPIKE_REASON`, `SPIKE_TOP_RULE` and `SPIKE_SINCE`.
-- **Settings:** all `spike_*` settings are on the Rules tab, each with a default. `spike_detection: false` turns the warning off.
+- **Settings:** all `spike_*` settings are on the Settings tab (Spike warning), each with a default. `spike_detection: false` turns the warning off.
 - **How it behaves:**
   - Windows with no traffic change nothing.
   - The baseline doesn't learn during a spike.
@@ -270,7 +299,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 ## 6b. Monitor mode (decision C12)
 
-- **Whole rule set:** set `"settings": {"enforcement": "monitor"}`, or pick Enforcement: monitor on the Rules tab.
+- **Whole rule set:** set `"settings": {"enforcement": "monitor"}`, or pick Enforcement: monitor on the Settings tab.
   - Every packet the rules would deny is delivered. It is also quarantined as "WOULD DENY (monitor)", never releasable, and counted in `FIREWALL_STATUS MONITORED`.
   - `ENFORCEMENT` turns yellow, which raises a COSMOS notification, and the page shows a banner.
 - **One rule:** add `"monitor": true` to a DENY rule ("Monitor only" in the rule editor).
@@ -327,6 +356,8 @@ The **Audit log** tab (admins only) lists the audit stream newest first, with fi
 | `parse_rules()`, `rules_schema()` | `lib/eaglegate_rules_parser.py` | JSON text to `Ruleset` with strict validation. `RULE_TYPES` is the registry of rule types. `rules_schema()` describes the format for the tool page |
 | `RulesStore` | `lib/eaglegate_rules_store.py` | Reads the pending, active and original rules; saves active and history. Never raises on writes |
 | `QuarantineWriter`, `StatusPublisher` | `lib/eaglegate_quarantine.py` | Valkey stream storage and the `FIREWALL_STATUS` packet |
+| `RulesSigner`, `AutoKeyStore` | `lib/eaglegate_rules_signing.py` | Rules signing: auto key in Valkey, manual key from a secret, or delegates to a key service |
+| `VaultTransit`, `AwsKms`, `GcpKms`, `kms_message()` | `lib/eaglegate_rules_kms.py` | External key services for rules signing (decision C20) |
 | `RulesError`, `require`, `to_int` | `lib/eaglegate_rules_error.py`, `lib/eaglegate_validate.py` | Validation helpers |
 
 ## 8. Where to start

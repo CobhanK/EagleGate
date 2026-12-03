@@ -44,7 +44,7 @@ from eaglegate_ccsds_header import CCSDS_HEADER_BYTES, CcsdsHeader
 from eaglegate_verdict import LINK, UNTRUSTED
 
 # Defaults of the retention settings (rules file settings.quarantine_*, audit_max_entries;
-# decision C14). An admin can change them on the Rules tab.
+# decision C14). An admin can change them on the page's Settings tab.
 QUARANTINE_MAXLEN = 10000    # framed entries kept; ~10 MB at the default 1024-byte max packet
 RAW_MAXLEN = 1000            # raw entries kept
 RAW_CAPTURE_BYTES = 4096     # bytes kept per raw entry, and per untrusted connection

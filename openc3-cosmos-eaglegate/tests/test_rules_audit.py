@@ -110,3 +110,28 @@ def test_a_load_failure_is_audited_once_not_per_reconnect(valkey):
         iface.connect()
     failures = [a for a in valkey.audit("LOAD_RULES") if a["ok"] == "false"]
     assert len(failures) == 1 and "rules not loaded" in failures[0]["detail"]
+
+
+def test_a_settings_only_apply_is_audited_like_a_rules_change(valkey):
+    """The page's Settings tab edits the same rules file (default_action and settings) and
+    applies it through the same RELOAD_RULES, so it lands in the audit log the same way."""
+    v2 = json.loads(V1)
+    v2["version"] = 2
+    v2["default_action"] = "ALLOW"
+    v2["settings"] = {"untrust_on_first_packet_reject": False}
+    v2 = json.dumps(v2)
+    _, fw, store = build(rules=V1)
+    store.pending = v2
+    request, request_sha = admin_request(kind="reload_rules", reason="lab link: allow unknown APIDs",
+                                         requested_by="alice", params={"pending_sha256": sha(v2)})
+    store.requests["reload_rules"] = request
+    assert fw.protocol_cmd("RELOAD_RULES", sha(V1), sha(v2), request_sha) is True
+    assert fw.ruleset.default_action == "ALLOW"
+    assert fw.ruleset.settings["untrust_on_first_packet_reject"] is False
+    [audit] = valkey.audit("RELOAD_RULES")
+    changes = json.loads(audit["changes"])
+    assert changes["default_action"] == ["DENY", "ALLOW"]
+    assert changes["settings"] == ["untrust_on_first_packet_reject"]
+    assert changes["added"] == changes["removed"] == changes["changed"] == []
+    assert audit["reason"] == "lab link: allow unknown APIDs"
+    assert "default" in audit["detail"].lower() and "untrust_on_first_packet_reject" in audit["detail"]
