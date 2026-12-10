@@ -90,3 +90,10 @@ Design decisions, including the SDLS findings, are recorded in [DECISIONS.md](DE
 - Core: from `openc3-cosmos-eaglegate`, with the dev requirements installed: `pytest`; the tool page: `pnpm test`
 - SDLS: from `openc3-cosmos-eaglegate-sdls`: `pytest` (uses the core plugin next to it)
 - Sidecar: `./eagle.sh test-sidecar` (real CryptoLib, in Docker); without Docker, `pytest` in `openc3-cosmos-eaglegate-sdls` runs the plugin's tests and the sidecar tests that need no CryptoLib
+
+## Project team
+
+EagleGate is a UC Berkeley Master of Information and Cybersecurity (MICS) capstone project developed by:
+
+- [Cobhan Kale](https://github.com/CobhanK)
+- [Emmanuel Romero Gonzalez](https://github.com/ExtraManny)
