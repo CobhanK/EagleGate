@@ -183,6 +183,23 @@
             title="Monitor mode: delivered, only recorded"
             >monitor</v-chip
           >
+          <v-chip
+            v-if="item.kind === 'summary'"
+            size="x-small"
+            variant="outlined"
+            color="info"
+            class="ml-1"
+            :title="summaryTitle(item)"
+            >flood summary</v-chip
+          >
+          <v-chip
+            v-if="item.severity === 'critical'"
+            size="x-small"
+            color="error"
+            class="ml-1"
+            title="A security rejection, kept in the protected critical stream"
+            >critical</v-chip
+          >
         </template>
         <template #item.rule_id="{ item }">
           <code>{{ safeText(item.rule_id || item.layer || '-', 64) }}</code>
@@ -411,7 +428,10 @@
         <v-card-text>
           <p class="mb-2">
             The newest entries of the
-            {{ filters.stream === 'raw' ? 'raw and link' : 'rule denial' }}
+            {{
+              { raw: 'raw and link', critical: 'critical' }[filters.stream] ||
+              'rule denial'
+            }}
             stream that match the current filters, with their bytes.
           </p>
           <v-radio-group v-model="exporter.format" inline hide-details>
@@ -621,6 +641,10 @@ export default {
       return [
         { title: 'Rule denials (releasable)', value: 'quarantine' },
         { title: 'Raw and link rejections (forensics)', value: 'raw' },
+        {
+          title: 'Critical: security rejections (protected from floods)',
+          value: 'critical',
+        },
       ]
     },
     stageItems() {
@@ -828,11 +852,21 @@ export default {
     releaseNote(entry) {
       if (entry.monitor)
         return 'Recorded in monitor mode: the packet was delivered, so there is nothing to release.'
+      if (entry.kind === 'summary')
+        return 'A flood summary counts rejections that were not stored; there is no packet to release.'
+      if (entry.stream === 'critical')
+        return 'Critical (security) rejections are kept as evidence and cannot be released: fix the rule if it was wrong.'
       if (entry.stream !== 'quarantine')
         return 'Raw and link rejections are kept for forensics only and cannot be released.'
       if (entry.truncated)
         return 'Only part of this packet was kept; it cannot be released.'
       return 'This entry cannot be released.'
+    },
+    summaryTitle(entry) {
+      const parts = []
+      if (entry.suppressed) parts.push(`${entry.suppressed} not stored`)
+      if (entry.duplicates) parts.push(`${entry.duplicates} identical repeats`)
+      return `${parts.join(', ')} in ${entry.window_seconds} s (${entry.stored} stored)`
     },
     openReview(ids) {
       const first = this.entries.find((e) => e.id === ids[0])

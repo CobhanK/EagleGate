@@ -103,7 +103,9 @@ def test_attack_bytes_never_reach_the_reason_quarantine_or_status(valkey):
     ])
     iface.connect()
     assert apids(read_all(iface)) == [2]
-    [entry] = [e for e in valkey.stream("__EAGLEGATE__QUARANTINE__EAGLEGATE_INT")]
+    # text (injection) rejections are kept in the protected critical stream (decision C21)
+    [entry] = [e for e in valkey.stream("__EAGLEGATE__QUARANTINE_CRITICAL__EAGLEGATE_INT")]
+    assert entry["severity"] == "critical" and entry["releasable"] == "false"
     assert entry["rule_id"] == "text-check" and "spreadsheets treat as a formula" in entry["reason"]
     proto._publish_status_if_due(force=True)
     for text in (entry["reason"], entry["detail"], valkey.status[-1]["LAST_REASON"], proto.last_rejection["reason"]):

@@ -30,6 +30,16 @@ export const GROUPS = [
     match: (key) => key.startsWith('spike_'),
   },
   {
+    key: 'flood',
+    title: 'Flood protection',
+    subtitle:
+      'Keeps a flood of rejected packets from burying a real attack or flooding Valkey and the log',
+    match: (key) =>
+      key.startsWith('quarantine_budget_') ||
+      key === 'quarantine_dedup' ||
+      key === 'quarantine_critical_max_entries',
+  },
+  {
     key: 'retention',
     title: 'Retention',
     subtitle: 'How much of the quarantine and the audit log is kept',

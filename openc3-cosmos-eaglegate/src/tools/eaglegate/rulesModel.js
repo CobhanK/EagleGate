@@ -244,6 +244,13 @@ export function validate(doc, schema) {
       errors.push(`${where}.monitor must be true or false`)
     else if (rule.monitor === true && rule.action !== 'DENY')
       errors.push(`${where}.monitor only applies to DENY rules`)
+    if (
+      rule.severity !== undefined &&
+      !(schema.severities || ['normal', 'critical']).includes(rule.severity)
+    )
+      errors.push(`${where}.severity must be normal or critical`)
+    else if (rule.severity === 'critical' && rule.action !== 'DENY')
+      errors.push(`${where}.severity only applies to DENY rules`)
     if (rule.match === undefined)
       errors.push(`${where} is missing 'match' (use {} to match everything)`)
     else checkMatch(rule.match, `${where}.match`, schema, errors)

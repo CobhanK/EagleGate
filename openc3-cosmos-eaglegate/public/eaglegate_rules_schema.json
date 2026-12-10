@@ -85,6 +85,7 @@
     "match",
     "monitor",
     "params",
+    "severity",
     "type"
   ],
   "rule_types": {
@@ -527,6 +528,36 @@
         "monitor"
       ]
     },
+    "quarantine_budget_per_window": {
+      "default": 20,
+      "help": "each kind of rejection (stream, stage, rule, APID or layer) is stored in full this many times per window; the rest are only counted and summarized in one entry when the window ends. Logging follows the same budget. 0 = store every rejection (no flood protection)",
+      "max": 100000,
+      "min": 0,
+      "title": "Flood budget: entries stored per rule, APID and window",
+      "type": "int"
+    },
+    "quarantine_budget_window_seconds": {
+      "default": 60,
+      "help": "how long a budget lasts; one summary entry per kind of rejection and window",
+      "max": 3600,
+      "min": 1,
+      "title": "Flood budget window (seconds)",
+      "type": "int"
+    },
+    "quarantine_critical_max_entries": {
+      "default": 10000,
+      "help": "the protected stream for security rejections (authenticity, sequence, text, SDLS layer, and rules with severity critical), so a flood of ordinary denials can't evict them",
+      "max": 1000000,
+      "min": 100,
+      "title": "Quarantine: critical rejections kept",
+      "type": "int"
+    },
+    "quarantine_dedup": {
+      "default": false,
+      "help": "deduplicate: a packet identical to one already seen in the window (same rule, APID and bytes) is only counted, and the summary lists the commonest repeats. Off by default: every distinct and repeated packet counts against the budget",
+      "title": "Store identical rejected packets once per window",
+      "type": "bool"
+    },
     "quarantine_max_age_days": {
       "default": 0,
       "help": "0 = no age limit (only the counts above). Older entries are dropped about once a minute",
@@ -628,6 +659,10 @@
       "type": "bool"
     }
   },
+  "severities": [
+    "normal",
+    "critical"
+  ],
   "text": {
     "encodings": [
       "ascii",

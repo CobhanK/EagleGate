@@ -130,3 +130,15 @@ test('parseRecent keeps the monitor flag only when it is exactly true', () => {
   assert.equal(a.monitor, true)
   assert.equal(b.monitor, false)
 })
+
+test('links follow the stream the firewall names, including critical', () => {
+  assert.match(
+    quarantineHref({ ...ROW, stream: 'critical' }),
+    /stream=critical/,
+  )
+  assert.match(quarantineHref({ ...ROW, stream: 'bogus' }), /stream=quarantine/)
+  assert.equal(
+    quarantineFocus('?tab=quarantine&stream=critical&entry=1-0').stream,
+    'critical',
+  )
+})

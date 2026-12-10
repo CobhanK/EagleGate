@@ -19,6 +19,8 @@ Rules file format (JSON):
       "enabled": true,                # optional, default true
       "monitor": false,               # optional, DENY rules only: true = record a would-be
                                       # denial and let the rules below decide (rollout)
+      "severity": "normal",           # optional, DENY rules only: "critical" = its rejections go
+                                      # to the protected critical quarantine stream (decision C21)
       "description": "...",           # optional
       "match": {                      # required; which packets the rule applies to.
         "apid": [2, "0x003"],               # ALL listed conditions must hold
@@ -59,7 +61,8 @@ from eaglegate_validate import no_unknown_keys, require, to_int, to_number
 RULE_TYPES = {cls.TYPE: cls for cls in (MatchRule, RangeRule, SequenceRule, RateRule, AuthenticityRule, TextRule)}
 ACTIONS = ("ALLOW", "DENY")
 TOP_LEVEL_KEYS = {"version", "description", "default_action", "settings", "rules"}
-RULE_KEYS = {"id", "type", "action", "enabled", "monitor", "description", "match", "params"}
+RULE_KEYS = {"id", "type", "action", "enabled", "monitor", "severity", "description", "match", "params"}
+SEVERITIES = ("normal", "critical")
 MAX_RULES = 500          # bounds the work done per packet
 
 # The "settings" object: firewall behaviour an admin may change. Defaults in
@@ -110,6 +113,31 @@ SETTINGS_SCHEMA = {
         "type": "int", "min": 1000, "max": 1000000, "default": DEFAULT_SETTINGS["audit_max_entries"],
         "title": "Audit log entries kept",
         "help": "admin actions, rule changes, releases, reviews, exports and spikes; never trimmed by age",
+    },
+    "quarantine_critical_max_entries": {
+        "type": "int", "min": 100, "max": 1000000, "default": DEFAULT_SETTINGS["quarantine_critical_max_entries"],
+        "title": "Quarantine: critical rejections kept",
+        "help": "the protected stream for security rejections (authenticity, sequence, text, SDLS layer, and "
+                "rules with severity critical), so a flood of ordinary denials can't evict them",
+    },
+    "quarantine_budget_per_window": {
+        "type": "int", "min": 0, "max": 100000, "default": DEFAULT_SETTINGS["quarantine_budget_per_window"],
+        "title": "Flood budget: entries stored per rule, APID and window",
+        "help": "each kind of rejection (stream, stage, rule, APID or layer) is stored in full this many times "
+                "per window; the rest are only counted and summarized in one entry when the window ends. "
+                "Logging follows the same budget. 0 = store every rejection (no flood protection)",
+    },
+    "quarantine_budget_window_seconds": {
+        "type": "int", "min": 1, "max": 3600, "default": DEFAULT_SETTINGS["quarantine_budget_window_seconds"],
+        "title": "Flood budget window (seconds)",
+        "help": "how long a budget lasts; one summary entry per kind of rejection and window",
+    },
+    "quarantine_dedup": {
+        "type": "bool", "default": DEFAULT_SETTINGS["quarantine_dedup"],
+        "title": "Store identical rejected packets once per window",
+        "help": "deduplicate: a packet identical to one already seen in the window (same rule, APID and bytes) "
+                "is only counted, and the summary lists the commonest repeats. Off by default: every distinct "
+                "and repeated packet counts against the budget",
     },
     "spike_detection": {
         "type": "bool", "default": DEFAULT_SETTINGS["spike_detection"],
@@ -257,6 +285,9 @@ def _parse_rule(raw, where, link_keys=None):
     monitor = raw.get("monitor", False)
     require(isinstance(monitor, bool), f"{where}.monitor must be true or false")
     require(not monitor or action == "DENY", f"{where}.monitor only applies to DENY rules")
+    severity = raw.get("severity", "normal")
+    require(severity in SEVERITIES, f"{where}.severity must be one of {list(SEVERITIES)}")
+    require(severity == "normal" or action == "DENY", f"{where}.severity only applies to DENY rules")
     description = raw.get("description", "")
     require(isinstance(description, str), f"{where}.description must be a string")
     require("match" in raw, f"{where} is missing 'match' (use {{}} to match everything)")
@@ -270,7 +301,7 @@ def _parse_rule(raw, where, link_keys=None):
 
     settings = rule_class.parse_params(params, f"{where}.params")
     return rule_id, rule_class(id=rule_id, action=action, match=match, description=description, monitor=monitor,
-                               **settings)
+                               severity=severity, **settings)
 
 
 def _action(value, allowed, where):
@@ -289,6 +320,7 @@ def rules_schema():
         "settings": SETTINGS_SCHEMA,
         "rule_keys": sorted(RULE_KEYS),
         "actions": list(ACTIONS),
+        "severities": list(SEVERITIES),
         "max_rules": MAX_RULES,
         "match": {"keys": MATCH_SCHEMA, "rules": MATCH_RULES},
         # What the text rule's profiles allow, for the editor's preview and sample check

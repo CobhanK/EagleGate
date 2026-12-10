@@ -97,6 +97,7 @@ from collections import deque
 from dataclasses import replace
 
 from eaglegate_admin_requests import NonceLog, RequestError, parse_request
+from eaglegate_budget import STORE, RejectionBudget, is_protected, summary_reason
 from eaglegate_ccsds_header import CCSDS_HEADER_BYTES, CcsdsHeader
 from eaglegate_extensions import FIREWALL_API_VERSION, collect_extensions, link_of
 from eaglegate_release import ReleaseError, check_entry, deliver, release_params
@@ -200,6 +201,9 @@ class EaglegateFirewallProtocol(LengthProtocol):
         self.status_sent_at = None
         self.recent_due = True             # FIREWALL_RECENT changed (published once on first connect)
         self.spike = SpikeDetector()       # rejection spike warning (eaglegate_spike.py)
+        self.budget = RejectionBudget()    # flood protection for the quarantine (eaglegate_budget.py, C21)
+        self.budget_lock = threading.Lock()  # admit() on the read thread, flushes on the ticker
+        self.critical_stored = 0           # rejections stored in the protected critical stream
         self.publish_lock = threading.RLock()  # the read and ticker threads both publish
         self.ticker = None
         self.ticker_stop = threading.Event()
@@ -301,17 +305,17 @@ class EaglegateFirewallProtocol(LengthProtocol):
         self.monitored += 1
         self.spike.rejection(first)  # hostile traffic is a spike whether or not it was withheld
         more = f" (and {len(observed) - 1} more monitored rule(s))" if len(observed) > 1 else ""
-        Logger.info(f"{self._name()} firewall delivered {_apid(data)} that it would deny: "
-                    f"{first.reason()}{more} (total {self.monitored})")
-        self._quarantine(first, data, link)
+        if self._quarantine(first, data, link) == STORE:  # logged within the flood budget only
+            Logger.info(f"{self._name()} firewall delivered {_apid(data)} that it would deny: "
+                        f"{first.reason()}{more} (total {self.monitored})")
 
     def _record_rejection(self, verdict, data, link=None):
         self.rejected += 1
         self.rejected_by_stage[verdict.stage] = self.rejected_by_stage.get(verdict.stage, 0) + 1
         self.spike.rejection(verdict)
-        what = f"{len(data)} link-layer bytes" if verdict.stage == LINK else _apid(data)
-        Logger.warn(f"{self._name()} firewall rejected {what}: {verdict.reason()} (total {self.rejected})")
-        self._quarantine(verdict, data, link)
+        if self._quarantine(verdict, data, link) == STORE:  # logged within the flood budget only
+            what = f"{len(data)} link-layer bytes" if verdict.stage == LINK else _apid(data)
+            Logger.warn(f"{self._name()} firewall rejected {what}: {verdict.reason()} (total {self.rejected})")
 
     def _discard_all(self, data, extra):
         """Drop new and buffered bytes without framing them (logged once, in _reject).
@@ -322,10 +326,30 @@ class EaglegateFirewallProtocol(LengthProtocol):
         return ("STOP", extra)
 
     def _quarantine(self, verdict, data, link=None):
-        """Store the rejected bytes with their Verdict; remember the reason for operators."""
+        """Store the rejected bytes with their Verdict and remember the reason for
+        operators, within the flood budget (eaglegate_budget.py). Returns STORE,
+        DUPLICATE or SUPPRESSED; only STORE writes an entry (the rest are counted
+        and summarized when the window ends)."""
         time_text = utc_now()
-        entry_id = self._quarantine_writer().record(verdict, data, self.connection_id, time_text, link)
+        writer = self._quarantine_writer()
         header = header_of(verdict, data)
+        apid = f"0x{header.apid:03X}" if header else None
+        stream_name = writer.stream_for(verdict, critical=is_protected(verdict))
+        kept = data if verdict.framed else data[:writer.raw_capture_bytes]
+        sample = {"stage": verdict.stage, "rule_id": verdict.rule_id, "rule_type": verdict.rule_type,
+                  "apid": apid, "layer": verdict.layer, "monitor": verdict.monitor,
+                  "packet_type": ("CMD" if header.packet_type else "TLM") if header else None,
+                  "rules_version": verdict.rules_version, "rules_sha256": verdict.rules_sha256}
+        with self.budget_lock:
+            decision = self.budget.admit(RejectionBudget.key(stream_name, verdict, apid),
+                                         hashlib.sha256(kept).hexdigest(), self.ruleset.settings,
+                                         self.clock(), time_text, sample)
+        if decision != STORE:
+            self.status_due = True  # SUPPRESSED / DUPLICATES changed
+            return decision
+        entry_id = writer.record(verdict, data, self.connection_id, time_text, link, stream_name)
+        if entry_id and stream_name == "critical":
+            self.critical_stored += 1
         rejection = {
             "time": time_text,
             "interface": self._name(),
@@ -341,6 +365,7 @@ class EaglegateFirewallProtocol(LengthProtocol):
             "link": link,
             "reason": verdict.reason(),
             "entry_id": entry_id,  # None if it could not be stored
+            "stream": stream_name,
         }
         if verdict.framed:
             # Kept only until FIREWALL_RECENT names the packet (_name_recent); never shown
@@ -351,6 +376,33 @@ class EaglegateFirewallProtocol(LengthProtocol):
             self.last_rejection = rejection
         self.status_due = True
         self.recent_due = True
+        return decision
+
+    def tick_budget(self, now=None, force=False):
+        """Write the summaries of flood-budget windows that ended (one entry and one
+        log line per group and window). Returns how many were written."""
+        settings = self.ruleset.settings
+        with self.budget_lock:
+            finished = self.budget.due(settings, self.clock() if now is None else now, force)
+        if not finished:
+            return 0
+        writer = self._quarantine_writer()
+        for summary in finished:
+            reason = summary_reason(summary)
+            time_text = utc_now()
+            entry_id = writer.record_summary(summary, self.connection_id, time_text, reason)
+            Logger.warn(f"{self._name()} firewall: {reason}")
+            sample = summary["sample"]
+            self.recent.append({
+                "time": time_text, "interface": self._name(), "stage": summary["stage"],
+                "rule_id": summary["rule_id"] or None, "rule_type": sample.get("rule_type"),
+                "monitor": bool(sample.get("monitor")), "apid": sample.get("apid"), "seq_count": None,
+                "packet_type": sample.get("packet_type"), "length": None, "layer": sample.get("layer") or None,
+                "link": None, "reason": reason, "entry_id": entry_id, "stream": summary["stream"],
+                "kind": "summary"})
+        self.status_due = True
+        self.recent_due = True
+        return len(finished)
 
     def _quarantine_writer(self):
         if self.quarantine is None:
@@ -522,6 +574,7 @@ class EaglegateFirewallProtocol(LengthProtocol):
         with self.publish_lock:
             if self.tick_spike():
                 force = True  # the spike state changed: screens and COSMOS limits must see it now
+            self.tick_budget()
             now = time.monotonic()
             if not force:
                 if not (self.status_due or self.recent_due):
@@ -616,6 +669,9 @@ class EaglegateFirewallProtocol(LengthProtocol):
             "DENIED_LINK": _u32(self.rejected_by_stage[LINK]),
             "TRUST_RESTORES": _u32(self.trust_restores),
             "RELEASED": _u32(self.released),
+            "SUPPRESSED": _u32(self.budget.suppressed),
+            "DUPLICATES": _u32(self.budget.duplicates),
+            "CRITICAL_STORED": _u32(self.critical_stored),
             "MONITORED": _u32(self.monitored),
             "ENFORCEMENT": "MONITOR" if self.ruleset.settings.get("enforcement") == "monitor" else "ENFORCE",
             "MONITOR_RULES": min(len([r for r in self.ruleset.rules if r.monitor]), 0xFFFF),
@@ -943,6 +999,7 @@ class EaglegateFirewallProtocol(LengthProtocol):
             "max_length": self.fw_max_length,
             "quarantine": {
                 **(self.quarantine.summary() if self.quarantine else {}),
+                "flood": {**self.budget.describe(), "critical_stored": self.critical_stored},
                 # newest first; reasons only, no bytes
                 "recent": [{k: v for k, v in r.items() if not k.startswith("_")} for r in reversed(self.recent)],
             },

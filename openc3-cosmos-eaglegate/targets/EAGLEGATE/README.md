@@ -241,6 +241,7 @@ The pending file is **never** loaded at startup, so an invalid upload can't leav
 
 - **`QuarantineWriter`** writes to two capped Valkey streams per interface:
   - `…QUARANTINE__<iface>` holds whole packets denied by RULE, DEFAULT or ERROR. These are the "framed" stages, and the only ones that could ever be released back into COSMOS.
+  - `…QUARANTINE_CRITICAL__<iface>` holds security rejections, protected from floods (section 6d).
   - `…QUARANTINE_RAW__<iface>` holds STRUCTURAL and UNTRUSTED bytes, plus LINK rejections from an extension (for example a whole transfer frame, with the layer that refused it and the link values such as the virtual channel). It is for forensics only and is never releasable. It is separate so a flood of garbage cannot push real rule denials out.
   - `…QUARANTINE_AUDIT__<iface>` records admin actions: Restore trust, and extension actions such as resetting replay counters. Each entry has who asked (as the page reported it), why, the request's sha256 and nonce, and the outcome, including refusals.
   - Each entry is self-contained: it copies the rule description, version and sha256, because the rules file may change later.
@@ -335,6 +336,21 @@ The **Audit log** tab (admins only) lists the audit stream newest first, with fi
 
   Each export is recorded in the audit log.
 
+## 6d. Flood protection (decision C21)
+
+A flood of rejected packets must not bury a real attack, nor turn into a flood of Valkey writes and log lines (`lib/eaglegate_budget.py`). Every packet is still judged, counted and fed to the spike warning; only what is **stored and logged** is limited.
+
+| Part | Setting (Settings tab, "Flood protection") | Default | What it does |
+|---|---|---|---|
+| Budget | `quarantine_budget_per_window`, `quarantine_budget_window_seconds` | 20 per 60 s | Each group (stream, stage, rule, APID or layer) stores this many entries in full per window. The rest are counted; at the end of the window one **summary entry** (`kind` = `summary`, no bytes) records `suppressed`, `duplicates`, `first_time`, `last_time` and the commonest payload hashes. Logs follow the same budget plus one summary line. `0` = no budget |
+| Critical stream | `quarantine_critical_max_entries` | 10,000 | `…QUARANTINE_CRITICAL__<iface>` holds authenticity, sequence and text rule rejections, the SDLS layer's rejections, and DENY rules with `"severity": "critical"` (rule editor: Severity). Other denials can't evict them. Not releasable |
+| Deduplication | `quarantine_dedup` | off | An operator option: an identical packet (same group, same SHA-256) is stored once per window; repeats are counted in the summary |
+
+- **Telemetry:** `FIREWALL_STATUS` `SUPPRESSED`, `DUPLICATES` and `CRITICAL_STORED`; `interface_details` → `firewall.quarantine.flood`. Summaries also appear in `FIREWALL_RECENT` and the widget.
+- **Review tool:** choose the **Critical** stream on the Quarantine tab. Summary rows show a "flood summary" chip, and pcap exports leave them out.
+- **Why per group:** junk can only use up its own rule's budget, not the budget a real attack's rule needs.
+- **Not covered:** volumetric DDoS (bandwidth, sockets) is stopped at the network edge. Allowlist the ground station on the SDLS UDP port.
+
 ## 7. Key classes and objects
 
 | Class / object | File | Role |
@@ -350,6 +366,7 @@ The **Audit log** tab (admins only) lists the audit stream newest first, with fi
 | `parse_request()`, `NonceLog` | `lib/eaglegate_admin_requests.py` | Checks admin request files for RESTORE_TRUST, RELEASE and extension commands |
 | `check_entry()`, `deliver()` | `lib/eaglegate_release.py` | RELEASE: checks a quarantine entry and sends its packet on into COSMOS |
 | `SpikeDetector` | `lib/eaglegate_spike.py` | The spike warning behind `SPIKE_STATE` |
+| `RejectionBudget`, `is_protected()` | `lib/eaglegate_budget.py` | Flood protection: per-group budgets, summaries, dedup, which rejections are critical |
 | `rules_changes()`, `summary()` | `lib/eaglegate_rules_audit.py` | What changed between two rule sets, for the audit log |
 | `clean()` | `lib/eaglegate_safe_text.py` | Makes text safe to publish as operator telemetry |
 | `ReviewApp`, `AdminCheck` | `microservices/EAGLEGATE_QUARANTINE/` | The quarantine review service: admin check through COSMOS, listing, review states |

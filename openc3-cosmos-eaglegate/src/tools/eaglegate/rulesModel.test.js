@@ -401,3 +401,20 @@ test('monitor is a DENY-only true/false flag, like the firewall checks', () => {
     ).length,
   )
 })
+
+test('severity is normal or critical, DENY rules only, like the firewall checks', () => {
+  const rule = (extra) => ({
+    version: 1,
+    default_action: 'DENY',
+    rules: [{ id: 'r', action: 'DENY', match: {}, ...extra }],
+  })
+  assert.deepEqual(validate(rule({ severity: 'critical' }), schema), [])
+  assert.match(
+    validate(rule({ severity: 'high' }), schema).join(),
+    /severity must be normal or critical/,
+  )
+  assert.match(
+    validate(rule({ action: 'ALLOW', severity: 'critical' }), schema).join(),
+    /severity only applies to DENY rules/,
+  )
+})

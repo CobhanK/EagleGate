@@ -26,7 +26,7 @@ import re
 import struct
 from datetime import datetime, timezone
 
-STREAMS = ("quarantine", "raw")
+STREAMS = ("quarantine", "raw", "critical")
 STAGES = ("RULE", "DEFAULT", "ERROR", "STRUCTURAL", "UNTRUSTED", "LINK")
 # Review states an admin can set. "new" clears the review; "released" is set
 # only by the firewall's RELEASE (the RELEASED hash), never here.
@@ -68,6 +68,7 @@ def keys(scope, interface):
     return {
         "quarantine": f"{base}__{interface}",
         "raw": f"{base}_RAW__{interface}",
+        "critical": f"{base}_CRITICAL__{interface}",
         "review": f"{base}_REVIEW__{interface}",
         "released": f"{base}_RELEASED__{interface}",
         "audit": f"{base}_AUDIT__{interface}",
@@ -155,7 +156,29 @@ def summary(entry_id, fields, stream, review=None, released=None):
     view["review"] = _clean_record(review)
     view["released"] = _clean_record(released)
     view["review_state"] = "released" if view["released"] else (view["review"] or {}).get("state", "new")
+    view["severity"] = "critical" if stream == "critical" or _str(fields, "severity") == "critical" else "normal"
+    # A flood summary (decision C21): what a budget did NOT store in one window; no bytes
+    view["kind"] = "summary" if _str(fields, "kind") == "summary" else "packet"
+    if view["kind"] == "summary":
+        view["releasable"] = False
+        for name in ("suppressed", "duplicates", "stored", "window_seconds"):
+            view[name] = _int(fields, name)
+        view["first_time"] = clean(fields.get("first_time", b""), 40)
+        view["last_time"] = clean(fields.get("last_time", b""), 40)
+        view["top_payloads"] = _top_payloads(fields.get("top_payloads"))
     return view
+
+
+def _top_payloads(value):
+    """[[sha256 prefix, count], ...] of a flood summary, cleaned; [] when unreadable."""
+    try:
+        parsed = json.loads(value.decode() if isinstance(value, bytes) else (value or "[]"))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [[clean(str(row[0]), 16), row[1]] for row in parsed[:3]
+            if isinstance(row, list) and len(row) == 2 and isinstance(row[1], int)]
 
 
 def detail(entry_id, fields, stream, review=None, released=None):
@@ -434,6 +457,8 @@ def export_pcap(entries):
     their original length, as pcap does for a short snaplen."""
     out = bytearray(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, PCAP_SNAPLEN, PCAP_LINKTYPE))
     for entry in reversed(entries):
+        if entry.get("kind") == "summary":
+            continue  # a flood summary holds no packet
         data = bytes.fromhex(entry.get("bytes_hex") or "")
         seconds, micros = _epoch(entry)
         length = entry.get("length")

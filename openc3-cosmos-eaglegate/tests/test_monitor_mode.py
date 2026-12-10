@@ -47,7 +47,8 @@ def test_a_monitored_rule_records_and_the_rules_below_decide(valkey):
     iface, fw, _ = build([hk_status(seq=1) + hk_status(seq=5) + status_3()], rules=rules)
     assert apids(read_all(iface)) == [2, 2]  # seq 5 jumps, but the rule is only monitored
     assert (fw.monitored, fw.rejected) == (1, 1)  # APID 3 is still denied by default
-    [entry] = [e for e in valkey.stream("QUARANTINE__EAGLEGATE_INT") if e["monitor"] == "true"]
+    # a sequence (replay) rule is a security rule: its would-be denial is in the critical stream (C21)
+    [entry] = [e for e in valkey.stream("QUARANTINE_CRITICAL__EAGLEGATE_INT") if e["monitor"] == "true"]
     assert entry["rule_id"] == "seq-hk" and "WOULD DENY (monitor) by rule 'seq-hk'" in entry["reason"]
     assert fw.status_items()["ENFORCEMENT"] == "ENFORCE" and fw.status_items()["MONITOR_RULES"] == 1
     assert fw.ruleset.summary()["monitor_rules"] == ["seq-hk"]

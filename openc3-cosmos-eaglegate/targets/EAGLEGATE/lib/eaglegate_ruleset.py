@@ -2,6 +2,7 @@
 import time
 from dataclasses import dataclass, field, replace
 
+from eaglegate_budget import DEFAULTS as BUDGET_DEFAULTS
 from eaglegate_ccsds_header import CcsdsHeader
 from eaglegate_quarantine import RETENTION_DEFAULTS
 from eaglegate_spike import DEFAULTS as SPIKE_DEFAULTS
@@ -19,6 +20,8 @@ DEFAULT_SETTINGS = {
     **SPIKE_DEFAULTS,
     # How much of the quarantine is kept (eaglegate_quarantine.py)
     **RETENTION_DEFAULTS,
+    # Flood protection: per-group budgets and deduplication (eaglegate_budget.py, C21)
+    **BUDGET_DEFAULTS,
 }
 
 
@@ -55,7 +58,8 @@ class Ruleset:
                 verdict = Verdict(
                     action=rule.action, stage=RULE, detail=detail, rule_id=rule.id,
                     rule_type=rule.TYPE, rule_description=rule.description,
-                    rules_version=self.version, rules_sha256=self.sha256, monitor=rule.monitor)
+                    rules_version=self.version, rules_sha256=self.sha256, monitor=rule.monitor,
+                    severity=rule.severity)
                 if rule.monitor:
                     # Not in `passed`: like an enforced denial, it must not teach a
                     # stateful rule anything. The rules below decide the packet

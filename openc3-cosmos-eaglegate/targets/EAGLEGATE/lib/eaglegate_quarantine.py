@@ -55,6 +55,7 @@ RETENTION_DEFAULTS = {
     "quarantine_raw_capture_bytes": RAW_CAPTURE_BYTES,
     "quarantine_max_age_days": 0,   # 0 = no age limit, only the entry counts
     "audit_max_entries": AUDIT_MAXLEN,
+    "quarantine_critical_max_entries": QUARANTINE_MAXLEN,  # the protected stream (C21)
 }
 TRIM_INTERVAL = 60.0         # seconds between age trims (XTRIM MINID) of the two streams
 PAUSE_AFTER_ERROR = 30.0     # seconds to stop trying after a failed write
@@ -80,6 +81,7 @@ def stream_names(scope, interface_name):
     return {
         "quarantine": f"{base}__{interface_name}",
         "raw": f"{base}_RAW__{interface_name}",
+        "critical": f"{base}_CRITICAL__{interface_name}",  # security rejections, protected from floods (C21)
         "review": f"{base}_REVIEW__{interface_name}",
         "audit": f"{base}_AUDIT__{interface_name}",
         "released": f"{base}_RELEASED__{interface_name}",
@@ -180,6 +182,7 @@ class QuarantineWriter(_Guarded):
         self.written = 0
         self.skipped = 0  # not attempted because writes were paused
         self.audited = 0
+        self.summaries = 0  # flood summary entries written (C21)
         self.settings = dict(RETENTION_DEFAULTS)  # the running rules' settings (the firewall keeps it current)
         self.trimmed_at = None  # monotonic time of the last age trim
         self.trims = 0
@@ -191,24 +194,70 @@ class QuarantineWriter(_Guarded):
     def raw_capture_bytes(self):
         return self.limit("quarantine_raw_capture_bytes")
 
-    def record(self, verdict, data, connection_id, time_text, link=None):
+    @staticmethod
+    def stream_for(verdict, critical=False):
+        """Which stream a rejection goes to: critical (protected), quarantine (framed) or raw."""
+        if critical:
+            return "critical"
+        return "quarantine" if verdict.framed else "raw"
+
+    def _target(self, name):
+        limit = {"quarantine": "quarantine_max_entries", "raw": "quarantine_raw_max_entries",
+                 "critical": "quarantine_critical_max_entries"}[name]
+        return self.streams[name], self.limit(limit)
+
+    def record(self, verdict, data, connection_id, time_text, link=None, stream_name=None):
         """Store one rejected packet. Returns the stream entry id, or None."""
         if self._paused():
             self.skipped += 1
             return None
-        if verdict.framed:
-            stream, maxlen = self.streams["quarantine"], self.limit("quarantine_max_entries")
-        else:
-            stream, maxlen = self.streams["raw"], self.limit("quarantine_raw_max_entries")
+        stream_name = stream_name or self.stream_for(verdict)
+        stream, maxlen = self._target(stream_name)
         try:
             fields = entry_fields(verdict, data, self.interface_name, connection_id, time_text, link,
                                   self.raw_capture_bytes)
+            if stream_name == "critical":
+                fields["releasable"] = "false"  # released from the quarantine stream only (C21)
+            fields["severity"] = "critical" if stream_name == "critical" else "normal"
             entry_id = self._write(stream, fields, maxlen)
             self._trim_by_age()
         except Exception as error:
             self._failed(error)
             return None
         self.written += 1
+        return entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
+
+    def record_summary(self, summary, connection_id, time_text, reason):
+        """Store one flood summary (eaglegate_budget.py): what a group did NOT store
+        in its window. No bytes. Returns the entry id, or None."""
+        if self._paused():
+            self.skipped += 1
+            return None
+        stream, maxlen = self._target(summary["stream"])
+        sample = summary.get("sample") or {}
+        fields = {
+            "time": time_text, "interface": self.interface_name, "connection_id": connection_id,
+            "kind": "summary", "stage": summary["stage"], "action": "DENY",
+            "rule_id": summary["rule_id"], "rule_type": sample.get("rule_type") or "",
+            "rule_description": "", "detail": reason, "reason": reason,
+            "rules_version": "" if sample.get("rules_version") is None else sample["rules_version"],
+            "rules_sha256": sample.get("rules_sha256") or "",
+            "releasable": "false", "monitor": "true" if sample.get("monitor") else "false",
+            "severity": "critical" if summary["stream"] == "critical" else "normal",
+            "length": "", "truncated": "false", "sha256": "", "bytes": b"",
+            "apid": sample.get("apid") or "", "seq_count": "", "packet_type": sample.get("packet_type") or "",
+            "layer": sample.get("layer") or "", "link": "",
+            "suppressed": summary["suppressed"], "duplicates": summary["duplicates"],
+            "stored": summary["stored"], "first_time": summary["first_time"] or "",
+            "last_time": summary["last_time"] or "", "window_seconds": summary["window_seconds"],
+            "top_payloads": json.dumps(summary["top"]),
+        }
+        try:
+            entry_id = self._write(stream, fields, maxlen)
+        except Exception as error:
+            self._failed(error)
+            return None
+        self.summaries += 1
         return entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
 
     def audit(self, fields):
@@ -234,7 +283,7 @@ class QuarantineWriter(_Guarded):
             return
         self.trimmed_at = now
         cutoff_ms = int(((time.time() if wall is None else wall) - days * 86400) * 1000)
-        for name in ("quarantine", "raw"):
+        for name in ("quarantine", "raw", "critical"):
             self._trim(self.streams[name], f"{max(cutoff_ms, 0)}-0")
         self.trims += 1
 
@@ -300,12 +349,13 @@ class QuarantineWriter(_Guarded):
     def summary(self):
         return {
             "streams": {"quarantine": self.streams["quarantine"], "raw": self.streams["raw"],
-                        "audit": self.streams["audit"], "review": self.streams["review"],
+                        "critical": self.streams["critical"], "audit": self.streams["audit"], "review": self.streams["review"],
                         "released": self.streams["released"]},
             "audited": self.audited,
             "retention": {name: self.limit(name) for name in RETENTION_DEFAULTS},
             "age_trims": self.trims,
             "written": self.written,
+            "summaries": self.summaries,
             "errors": self.errors,
             "skipped": self.skipped,
             "last_error": self.last_error,
@@ -386,6 +436,8 @@ def recent_items(rejections):
             "link": {clean(k, 32): clean(v, 64) for k, v in list((r.get("link") or {}).items())[:8]},
             "reason": r.get("reason") or "",
             "entry_id": clean(r.get("entry_id") or "", 32),
+            "stream": r.get("stream") if r.get("stream") in ("quarantine", "raw", "critical") else "",
+            "summary": r.get("kind") == "summary",  # a flood summary (C21): counts, no packet
         })
     limit = RECENT_REASON_CHARS
     while True:

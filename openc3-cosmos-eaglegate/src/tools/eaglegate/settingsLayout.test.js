@@ -59,3 +59,17 @@ test('default deny switch maps to the file default_action', () => {
   assert.equal(defaultActionFor(true), 'DENY')
   assert.equal(defaultActionFor(false), 'ALLOW')
 })
+
+test('flood protection has its own group, with the dedup switch', () => {
+  const groups = Object.fromEntries(
+    settingsGroups(schema.settings).map((g) => [g.key, g]),
+  )
+  const flood = groups.flood.settings.map(([key]) => key)
+  assert.ok(flood.includes('quarantine_dedup'))
+  assert.ok(flood.includes('quarantine_budget_per_window'))
+  assert.ok(flood.includes('quarantine_critical_max_entries'))
+  assert.equal(schema.settings.quarantine_dedup.default, false)
+  assert.ok(
+    !groups.retention.settings.some(([key]) => key === 'quarantine_dedup'),
+  )
+})

@@ -69,6 +69,7 @@ Every rejected packet is stored with the reason, in capped Valkey streams per in
 - **Export:** download matching entries as JSON or pcap (for Wireshark). Each export is audited.
 - **Audit log tab:** everything admins did and every rules change, newest first, with filters and a JSON export.
 - **Retention:** how many entries are kept, and for how long, are on the **Settings** tab.
+- **Flood protection** (decision C21): each kind of rejection (rule and APID) is stored in full up to a budget per window (default 20 per 60 s); the rest are counted and summarized in one entry, and logged the same way. Security rejections (authenticity, replay, text injection, the SDLS layer, and rules marked `"severity": "critical"`) go to a separate **critical** stream that a flood of other denials can't push out. Storing identical packets only once is an operator option (`quarantine_dedup`, off by default). Every packet is still judged and counted.
 
 Operators see the last 10 rejections (no bytes) with the **`FIREWALLREJECTIONS`** Telemetry Viewer widget (`FIREWALLREJECTIONS EAGLEGATE` in a screen; it is on the shipped Firewall screen).
 

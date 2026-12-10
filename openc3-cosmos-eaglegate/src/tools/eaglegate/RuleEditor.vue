@@ -63,6 +63,18 @@
               @update:model-value="setMonitor"
             />
           </v-col>
+          <v-col v-if="rule.action === 'DENY'" cols="12" md="6">
+            <v-select
+              :model-value="rule.severity || 'normal'"
+              :items="severityItems"
+              label="Severity"
+              hint="Critical: its rejections are kept in the protected critical quarantine stream, which a flood of other denials can't push out"
+              persistent-hint
+              density="compact"
+              :readonly="readonly"
+              @update:model-value="setSeverity"
+            />
+          </v-col>
         </v-row>
         <div class="text-caption mb-4">{{ typeSpec.description }}</div>
 
@@ -410,6 +422,12 @@ export default {
     return { rule: null, sample: '' }
   },
   computed: {
+    severityItems() {
+      return [
+        { title: 'Normal', value: 'normal' },
+        { title: 'Critical (protected stream)', value: 'critical' },
+      ]
+    },
     type() {
       return this.rule.type || 'match'
     },
@@ -589,6 +607,10 @@ export default {
     setMonitor(on) {
       if (on) this.rule.monitor = true
       else delete this.rule.monitor
+    },
+    setSeverity(value) {
+      if (value === 'critical') this.rule.severity = 'critical'
+      else delete this.rule.severity // normal is the default: keep the file small
     },
     setLink(key, values) {
       const link = { ...(this.rule.match.link || {}) }

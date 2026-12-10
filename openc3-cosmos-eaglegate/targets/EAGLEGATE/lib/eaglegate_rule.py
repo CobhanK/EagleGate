@@ -36,6 +36,7 @@ class Rule:
     match: Match
     description: str = ""      # the rule's "description" from the rules file
     monitor: bool = False      # "monitor": true: when it fires, only record a would-be denial
+    severity: str = "normal"   # "critical": rejections kept in the protected critical stream (C21)
     hits: int = 0              # how many packets this rule has decided (or, monitored, fired on)
 
     @classmethod

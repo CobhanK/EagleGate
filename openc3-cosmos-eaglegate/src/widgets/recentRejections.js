@@ -9,6 +9,7 @@ import { safeText } from '../tools/eaglegate/quarantine.js'
 
 export const MAX_ROWS = 10
 const FRAMED = new Set(['RULE', 'DEFAULT', 'ERROR'])
+const STREAMS = new Set(['quarantine', 'raw', 'critical'])
 const ENTRY_ID = /^[0-9]{1,20}-[0-9]{1,20}$/
 const NAME = /^[A-Za-z0-9_]{1,64}$/
 
@@ -112,7 +113,13 @@ export function quarantineHref(row, base = '/tools/eaglegate') {
   const params = new URLSearchParams({
     tab: 'quarantine',
     interface: row.interface,
-    stream: FRAMED.has(row.stage) ? 'quarantine' : 'raw',
+    // The firewall says which stream (critical: protected security rejections, C21);
+    // older firewalls don't, so fall back to the stage
+    stream: STREAMS.has(row.stream)
+      ? row.stream
+      : FRAMED.has(row.stage)
+        ? 'quarantine'
+        : 'raw',
     entry: row.entry_id,
   })
   return `${base}?${params}`
@@ -127,7 +134,7 @@ export function quarantineFocus(search) {
   const iface = params.get('interface')
   if (iface && NAME.test(iface)) focus.interface = iface
   const stream = params.get('stream')
-  if (stream === 'quarantine' || stream === 'raw') focus.stream = stream
+  if (STREAMS.has(stream)) focus.stream = stream
   const entry = params.get('entry')
   if (entry && ENTRY_ID.test(entry)) focus.entry = entry
   return focus

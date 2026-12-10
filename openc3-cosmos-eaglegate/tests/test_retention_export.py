@@ -55,11 +55,12 @@ def test_age_trim_runs_at_most_once_a_minute(monkeypatch):
     assert trims == []  # 0 days: no age limit
     writer.settings = {**writer.settings, "quarantine_max_age_days": 2}
     writer._trim_by_age(now=100, wall=10 * 86400)
-    assert trims == [(K["quarantine"], f"{8 * 86400 * 1000}-0"), (K["raw"], f"{8 * 86400 * 1000}-0")]
+    cutoff = f"{8 * 86400 * 1000}-0"
+    assert trims == [(K["quarantine"], cutoff), (K["raw"], cutoff), (K["critical"], cutoff)]
     writer._trim_by_age(now=130, wall=10 * 86400)
-    assert len(trims) == 2  # within TRIM_INTERVAL
+    assert len(trims) == 3  # within TRIM_INTERVAL
     writer._trim_by_age(now=100 + eaglegate_quarantine.TRIM_INTERVAL, wall=10 * 86400)
-    assert len(trims) == 4
+    assert len(trims) == 6
 
 
 @pytest.mark.parametrize("settings, message", [

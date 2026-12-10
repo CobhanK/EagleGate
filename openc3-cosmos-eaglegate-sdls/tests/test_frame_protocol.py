@@ -180,7 +180,8 @@ def test_downgrade_to_clear_spi_on_the_authenticated_channel(valkey):
     downgrade = FrameBuilder(spi=5, vcid=5).add(hk(66)).cadus()  # clear SA on VC 5
     iface, _, fw, _ = build(good + downgrade)
     assert buffers(read_all(iface)) == [hk(1)]
-    [entry] = [e for e in valkey.stream("_RAW__" + IFACE) if e["stage"] == "LINK"]
+    # sdls-layer rejections are security rejections: kept in the protected critical stream (C21)
+    [entry] = [e for e in valkey.stream("_CRITICAL__" + IFACE) if e["stage"] == "LINK"]
     assert entry["layer"] == "sdls" and "SPI 5 (clear) is not allowed on virtual channel 5" in entry["reason"]
     assert not fw.connection_untrusted  # not the first frame
 
@@ -191,7 +192,7 @@ def test_replayed_frame_is_rejected(valkey):
     second = builder.add(hk(2)).cadus()
     iface, sdls, fw, _ = build(first + second + first)
     assert buffers(read_all(iface)) == [hk(1), hk(2)]
-    [entry] = [e for e in valkey.stream("_RAW__" + IFACE) if e["stage"] == "LINK"]
+    [entry] = [e for e in valkey.stream("_CRITICAL__" + IFACE) if e["stage"] == "LINK"]
     assert "sequence number 1 is not above the last accepted 2 for SPI 7" in entry["reason"]
     assert sdls.status_items()["REPLAY_REJECTIONS"] == 1 and not fw.connection_untrusted
 

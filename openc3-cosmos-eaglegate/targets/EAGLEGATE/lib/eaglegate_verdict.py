@@ -29,6 +29,7 @@ class Verdict:
     layer: str = ""              # LINK stage: which layer of the extension decided, e.g. "frame"
     monitor: bool = False        # monitor mode: this DENY was only recorded; the packet was delivered
     observed: tuple = ()         # would-be denials of monitored rules seen on the way (Verdicts, monitor=True)
+    severity: str = "normal"     # the rule's severity; "critical" goes to the protected stream (C21)
 
     @property
     def framed(self):
